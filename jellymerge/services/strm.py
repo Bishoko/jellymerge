@@ -6,6 +6,7 @@ so Jellyfin doesn't wipe watch history during temporary disconnects.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from urllib.parse import urlencode
@@ -84,6 +85,24 @@ def index_local_share(db: Database, share_row) -> dict:
     return {"indexed": indexed, "share": share_row["name"]}
 
 
+def _safe_strm_relpath(virtual_path: str, max_name_bytes: int = 220) -> str:
+    """Convert virtual media path to a .strm path with UTF-8 byte-length <= max_name_bytes."""
+    stem_full = os.path.splitext(virtual_path)[0]
+    parent, base = os.path.split(stem_full)
+    suffix = ".strm"
+    if len((base + suffix).encode("utf-8")) > max_name_bytes:
+        digest = hashlib.sha256(virtual_path.encode("utf-8")).hexdigest()[:8]
+        tail = f"-{digest}{suffix}"
+        budget = max_name_bytes - len(tail.encode("utf-8"))
+        # Truncate cleanly on UTF-8 character boundary
+        encoded = base.encode("utf-8")[:budget]
+        short = encoded.decode("utf-8", "ignore").rstrip(" .")
+        new_base = f"{short}{tail}"
+    else:
+        new_base = f"{base}{suffix}"
+    return f"{parent}/{new_base}" if parent else new_base
+
+
 def materialize_strm_files(
     db: Database,
     secret_box: SecretBox,
@@ -117,7 +136,8 @@ def materialize_strm_files(
                WHERE s.enabled=1 AND c.available=1"""
         )
 
-    written = skipped_offline = 0
+    written = skipped_offline = failed = 0
+    errors: list[str] = []
     for it in items:
         if it["node_status"] == "offline":
             skipped_offline += 1
@@ -141,14 +161,21 @@ def materialize_strm_files(
             viewer_node_id=viewer_node_id,
         )
         stream_url = f"{base_url}/api/storage/stream?{urlencode({'token': tok})}"
-        stem = os.path.splitext(it["virtual_path"])[0] + ".strm"
-        dest = safe_resolve_under(target_dir, stem)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(stream_url + "\n", encoding="utf-8")
-        written += 1
+        stem = _safe_strm_relpath(it["virtual_path"])
+        try:
+            dest = safe_resolve_under(target_dir, stem)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(stream_url + "\n", encoding="utf-8")
+            written += 1
+        except (OSError, ValueError) as exc:
+            failed += 1
+            if len(errors) < 5:
+                errors.append(f"{it['virtual_path'][:80]}: {exc}")
 
     return {
         "written": written,
         "skipped_offline_kept": skipped_offline,
+        "failed": failed,
+        "sample_errors": errors,
         "target_dir": str(target_dir),
     }

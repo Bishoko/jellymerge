@@ -98,3 +98,15 @@ def test_webdav_read_only_vs_write_and_quota(tmp_path: Path):
 
     # Traversal attempt rejected
     assert client.get("/webdav/vault/../secret.txt", headers={"Authorization": f"Bearer {ro_tok}"}).status_code in (400, 404)
+
+
+def test_strm_long_anime_filename_truncated_safely(tmp_path: Path):
+    from jellymerge.services.strm import _safe_strm_relpath
+    long_name = "series/Saiki K/Season 2/" + ("Super Long Anime Episode Title " * 12) + "Bluray-1080p.mkv"
+    safe = _safe_strm_relpath(long_name)
+    fname = safe.split("/")[-1]
+    assert fname.endswith(".strm")
+    assert len(fname.encode("utf-8")) <= 220
+    # Deterministic and collision-resistant
+    assert safe == _safe_strm_relpath(long_name)
+    assert safe != _safe_strm_relpath(long_name.replace("1080p", "2160p"))
