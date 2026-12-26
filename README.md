@@ -34,6 +34,8 @@ cp .env.example .env
 docker compose up -d
 ```
 
+Prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) are published to `ghcr.io/bishoko/jellymerge` on every GitHub Release (`docker compose pull && docker compose up -d` to use them without building locally).
+
 Open **`http://localhost:1816`**, complete the first-time admin setup wizard, then:
 1. **Publish a share** under *Storage & Virtual Drive* (e.g. `/media/movies`).
 2. **Generate a single-use invite** under *Invites & Pairing* (choose role `admin`, `member`, or `storage`, Jellyfin mode, write/origin ACLs).
