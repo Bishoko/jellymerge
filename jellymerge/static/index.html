@@ -61,6 +61,7 @@
         <button data-tab="jellyfin" class="nav-btn">Jellyfin Merge &amp; Sync</button>
         <button data-tab="seerr" class="nav-btn">Seerr Bridge</button>
         <button data-tab="audit" class="nav-btn">Audit Log</button>
+        <button data-tab="settings" class="nav-btn">Settings</button>
       </nav>
       <div class="sidebar-footer">
         <div id="whoami" class="muted tiny"></div>
@@ -284,6 +285,65 @@
         <div class="card">
           <h3>Security Audit Log</h3>
           <div id="audit-table" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Settings -->
+      <div id="tab-settings" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Node &amp; Runtime Configuration</h3>
+            <p class="muted small">Changes persist in the control-plane database across container restarts.</p>
+            <form id="settings-form" class="stack">
+              <label>Node Name <input name="node_name" required /></label>
+              <label>Public / Tailscale URL <input name="public_url" required placeholder="http://100.x.y.z:1816" /></label>
+              <label>Session TTL (seconds) <input name="session_ttl_seconds" type="number" min="300" max="2592000" /></label>
+              <label>Stream Token TTL (seconds) <input name="stream_token_ttl_seconds" type="number" min="60" max="604800" /></label>
+              <label>Invite TTL (seconds) <input name="invite_ttl_seconds" type="number" min="60" max="86400" /></label>
+              <label>Health Check Interval (seconds) <input name="health_interval_seconds" type="number" min="10" max="600" /></label>
+              <label>Peer Clock Skew Tolerance (seconds) <input name="peer_clock_skew_seconds" type="number" min="10" max="300" /></label>
+              <label class="checkbox"><input name="cookie_secure" type="checkbox" /> Require HTTPS Secure cookies</label>
+              <label class="checkbox"><input name="allow_private_peer_urls" type="checkbox" /> Allow private / Tailscale peer URLs</label>
+              <button type="submit" class="btn primary">Save Settings</button>
+            </form>
+            <div id="settings-meta" class="callout hidden"></div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <h3>Change Your Password</h3>
+              <form id="password-form" class="stack">
+                <label>Current Password <input name="current_password" type="password" required autocomplete="current-password" /></label>
+                <label>New Password (min 10 chars) <input name="new_password" type="password" required minlength="10" autocomplete="new-password" /></label>
+                <label>Confirm New Password <input name="confirm_password" type="password" required minlength="10" autocomplete="new-password" /></label>
+                <label class="checkbox"><input name="revoke_other_sessions" type="checkbox" checked /> Sign out other devices</label>
+                <button type="submit" class="btn primary">Update Password</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>Configuration Backup</h3>
+              <p class="muted small">Download a redacted JSON snapshot of settings, nodes, shares, and integration URLs (passwords, private keys, and API keys are excluded).</p>
+              <button id="export-config-btn" type="button" class="btn">Export Config (JSON)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="border-color: rgba(248,113,113,0.4);">
+          <h3>Danger Zone — Reset Controls</h3>
+          <p class="muted small">Destructive resets automatically back up <code>jellymerge.db</code> to <code>/data/backups/</code> first. Type <strong>RESET</strong> to unlock reset actions.</p>
+          <div class="stack" style="max-width:460px;">
+            <label>Confirmation <input id="reset-confirm-input" placeholder="Type RESET to confirm" autocomplete="off" /></label>
+            <label class="checkbox"><input id="reset-delete-users" type="checkbox" /> On Full Reset, also delete users (re-opens first-boot setup wizard)</label>
+            <div class="btn-row">
+              <button type="button" class="btn" data-reset="config">Reset Config Defaults</button>
+              <button type="button" class="btn" data-reset="sessions">Revoke Other Sessions</button>
+              <button type="button" class="btn" data-reset="strm">Clear .strm Files</button>
+              <button type="button" class="btn danger" data-reset="integrations">Reset Integrations</button>
+              <button type="button" class="btn danger" data-reset="full">Full Node Reset</button>
+            </div>
+            <pre id="reset-output" class="code-box hidden"></pre>
+          </div>
         </div>
       </div>
     </section>

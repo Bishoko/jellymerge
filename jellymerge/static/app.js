@@ -82,6 +82,7 @@
       jellyfin: "Jellyfin Merge & Sync",
       seerr: "Seerr Bridge",
       audit: "Audit Log",
+      settings: "Settings",
     };
     $("#page-title").textContent = labels[tab] || tab;
     refreshTab();
@@ -96,6 +97,7 @@
       else if (state.tab === "jellyfin") await loadJellyfin();
       else if (state.tab === "seerr") await loadSeerr();
       else if (state.tab === "audit") await loadAudit();
+      else if (state.tab === "settings") await loadSettings();
     } catch (e) {
       toast(e.message, true);
     }
@@ -378,6 +380,29 @@
     $("#audit-table").innerHTML = `<table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead><tbody>${trs}</tbody></table>`;
   }
 
+  async function loadSettings() {
+    const f = $("#settings-form");
+    if (state.user.role !== "admin") {
+      $("#settings-meta").classList.remove("hidden");
+      $("#settings-meta").textContent = "Only admins can edit node settings or run resets. You can still change your own password.";
+      f.querySelectorAll("input,button").forEach((el) => { el.disabled = true; });
+      return;
+    }
+    const s = await api("/api/settings");
+    f.node_name.value = s.node_name || "";
+    f.public_url.value = s.public_url || "";
+    f.session_ttl_seconds.value = s.session_ttl_seconds;
+    f.stream_token_ttl_seconds.value = s.stream_token_ttl_seconds;
+    f.invite_ttl_seconds.value = s.invite_ttl_seconds;
+    f.health_interval_seconds.value = s.health_interval_seconds;
+    f.peer_clock_skew_seconds.value = s.peer_clock_skew_seconds;
+    f.cookie_secure.checked = !!s.cookie_secure;
+    f.allow_private_peer_urls.checked = !!s.allow_private_peer_urls;
+    const meta = $("#settings-meta");
+    meta.classList.remove("hidden");
+    meta.textContent = `Node ID: ${s.node_id} · Port: ${s.port} · TLS: ${s.tls_enabled ? (s.mtls_enabled ? "mTLS" : "on") : "off (reverse proxy/overlay)"} · Data: ${s.data_dir}`;
+  }
+
   // -------------------------------------------------------------------------
   // Event Bindings
   // -------------------------------------------------------------------------
@@ -575,6 +600,93 @@
       });
     } catch (err) { toast(err.message, true); }
   };
+
+  $("#settings-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          node_name: f.node_name.value,
+          public_url: f.public_url.value,
+          session_ttl_seconds: Number(f.session_ttl_seconds.value),
+          stream_token_ttl_seconds: Number(f.stream_token_ttl_seconds.value),
+          invite_ttl_seconds: Number(f.invite_ttl_seconds.value),
+          health_interval_seconds: Number(f.health_interval_seconds.value),
+          peer_clock_skew_seconds: Number(f.peer_clock_skew_seconds.value),
+          cookie_secure: f.cookie_secure.checked,
+          allow_private_peer_urls: f.allow_private_peer_urls.checked,
+        }),
+      });
+      $("#sidebar-node").textContent = f.node_name.value;
+      toast("Settings saved");
+      loadSettings();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#password-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.new_password.value !== f.confirm_password.value) {
+      toast("New passwords do not match", true);
+      return;
+    }
+    try {
+      const res = await api("/api/settings/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: f.current_password.value,
+          new_password: f.new_password.value,
+          revoke_other_sessions: f.revoke_other_sessions.checked,
+        }),
+      });
+      f.reset();
+      toast(`Password updated (revoked ${res.revoked_other_sessions} other sessions)`);
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#export-config-btn").onclick = async () => {
+    try {
+      const data = await api("/api/settings/export");
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `jellymerge-config-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast("Config exported");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  document.querySelectorAll("[data-reset]").forEach((btn) => {
+    btn.onclick = async () => {
+      const scope = btn.dataset.reset;
+      const confirmVal = ($("#reset-confirm-input").value || "").trim();
+      if (confirmVal !== "RESET") {
+        toast("Type RESET in the confirmation box first", true);
+        return;
+      }
+      const deleteUsers = scope === "full" && $("#reset-delete-users").checked;
+      if (!confirm(`Run reset scope "${scope}"${deleteUsers ? " (AND delete all users)" : ""}?`)) return;
+      try {
+        const res = await api("/api/settings/reset", {
+          method: "POST",
+          body: JSON.stringify({ scope, confirm: confirmVal, delete_users: deleteUsers }),
+        });
+        $("#reset-confirm-input").value = "";
+        const out = $("#reset-output");
+        out.classList.remove("hidden");
+        out.textContent = JSON.stringify(res, null, 2);
+        toast(`Reset "${scope}" complete`);
+        if (res.reinit_required) {
+          await boot();
+        } else if (scope === "config" || scope === "full") {
+          loadSettings();
+        }
+      } catch (err) { toast(err.message, true); }
+    };
+  });
 
   boot().catch((e) => toast(e.message, true));
 })();

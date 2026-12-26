@@ -118,3 +118,27 @@ class SeerrForwardRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     target_node_id: str | None = None
     requested_by_user: str | None = Field(default=None, max_length=64)
+
+
+class UpdateSettingsRequest(BaseModel):
+    node_name: str | None = Field(default=None, min_length=1, max_length=80)
+    public_url: str | None = Field(default=None, min_length=8, max_length=256)
+    cookie_secure: bool | None = None
+    allow_private_peer_urls: bool | None = None
+    session_ttl_seconds: int | None = Field(default=None, ge=300, le=60 * 60 * 24 * 30)
+    stream_token_ttl_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24 * 7)
+    invite_ttl_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24)
+    health_interval_seconds: int | None = Field(default=None, ge=10, le=600)
+    peer_clock_skew_seconds: int | None = Field(default=None, ge=10, le=300)
+
+
+class ResetRequest(BaseModel):
+    scope: Literal["config", "integrations", "strm", "sessions", "full"]
+    confirm: str = Field(min_length=1, max_length=16)
+    delete_users: bool = False
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=10, max_length=256)
+    revoke_other_sessions: bool = True

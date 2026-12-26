@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from jellymerge import __version__
 from jellymerge.config import Settings
 from jellymerge.db import Database
-from jellymerge.routes import auth, jellyfin, peer, seerr, storage, swarm, sync
+from jellymerge.routes import auth, jellyfin, peer, seerr, settings as settings_route, storage, swarm, sync
 from jellymerge.security import NodeIdentity, NonceCache, SecretBox, SlidingWindowRateLimiter
 from jellymerge.services.health import health_loop
 
@@ -48,6 +48,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
     secret_box = SecretBox.load_or_create(cfg.master_key, cfg.master_key_path)
     identity = NodeIdentity.load_or_create(cfg.node_key_path)
     _ensure_local_node(db, cfg, identity)
+    settings_route.apply_persisted_settings(db, cfg)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
     app.include_router(seerr.router)
     app.include_router(sync.router)
     app.include_router(peer.router)
+    app.include_router(settings_route.router)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
