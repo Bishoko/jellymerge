@@ -301,13 +301,13 @@
     const shares = await api("/api/storage/shares");
     const srows = shares.map((s) => `
       <tr>
-        <td><strong>${esc(s.name)}</strong></td>
+        <td><strong>${esc(s.name)}</strong> ${!s.local_path && s.node_status ? '<span class="pill">remote</span>' : ""}</td>
         <td>${esc(s.virtual_root)}</td>
         <td>${esc(s.media_type)}</td>
         <td>${esc(s.node_name)} <span class="pill ${esc(s.node_status)}">${esc(s.node_status)}</span></td>
         <td>${esc(s.item_count)} (${esc(fmtBytes(s.total_bytes))})</td>
         <td>${s.read_only_default ? "RO" : "RW"} · ${s.hide_origin_default ? "Virtual" : "Direct"}</td>
-        <td><button class="btn small-btn" data-idx="${esc(s.id)}">Re-index</button></td>
+        <td>${s.local_path ? `<button class="btn small-btn" data-idx="${esc(s.id)}">Re-index</button>` : '<span class="muted tiny">peer</span>'}</td>
       </tr>`).join("");
     $("#shares-table").innerHTML = `<table><thead><tr><th>Name</th><th>Virtual Root</th><th>Type</th><th>Origin</th><th>Size</th><th>Policy</th><th></th></tr></thead><tbody>${srows || '<tr><td colspan="7" class="muted">No shares yet.</td></tr>'}</tbody></table>`;
     document.querySelectorAll("[data-idx]").forEach((b) => {
@@ -414,6 +414,19 @@
   $("#refresh-btn").onclick = refreshTab;
   $("#logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); boot(); };
   $("#catalog-search").oninput = () => loadCatalog();
+  $("#sync-peers-btn").onclick = async () => {
+    try {
+      const res = await api("/api/swarm/sync-catalogs", { method: "POST" });
+      const entries = Object.entries(res.peers || {});
+      if (!entries.length) {
+        toast("No peer nodes paired yet");
+      } else {
+        const msg = entries.map(([k, v]) => v.status === "ok" ? `${k}: ${v.shares} shares, ${v.items} items` : `${k}: ${v.error || v.status}`).join(" | ");
+        toast(msg, entries.some(([, v]) => v.status !== "ok"));
+      }
+      loadStorage();
+    } catch (err) { toast(err.message, true); }
+  };
 
   $("#setup-form").onsubmit = async (e) => {
     e.preventDefault();

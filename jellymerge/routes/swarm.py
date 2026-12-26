@@ -14,7 +14,7 @@ from jellymerge.db import Database
 from jellymerge.models import CreateInviteRequest, JoinSwarmRequest, UpdateNodeRequest
 from jellymerge.permissions import get_current_session, get_db, require_role
 from jellymerge.security import NodeIdentity, generate_token, hash_token, validate_http_url
-from jellymerge.services.health import check_peer_once
+from jellymerge.services.health import check_peer_once, sync_peer_catalog_once
 
 router = APIRouter(prefix="/api/swarm", tags=["swarm"])
 
@@ -283,7 +283,26 @@ async def join_swarm(
              hub.get("jellyfin_mode", "standalone"), payload.network_mode, now, now, now),
         )
     log_event(db, "user", sess["user_id"], "swarm.joined", hub["id"], None, True, {"hub_url": hub_url})
+    if hub_info.get("assigned_node_id"):
+        db.set_meta(f"my_id_at_{hub['id']}", hub_info["assigned_node_id"])
     return {"ok": True, "hub": hub, "assigned_node_id": hub_info.get("assigned_node_id")}
+
+
+@router.post("/sync-catalogs")
+async def sync_all_peer_catalogs(
+    request: Request,
+    sess: dict = Depends(require_role("operator")),
+    db: Database = Depends(get_db),
+) -> dict:
+    """Pull shares & virtual catalog items from all online peers."""
+    identity: NodeIdentity = request.app.state.identity
+    peers = db.fetchall("SELECT * FROM nodes WHERE is_local=0 AND revoked=0")
+    results = {}
+    for p in peers:
+        results[p["name"] + f" ({p['id'][:6]})"] = await sync_peer_catalog_once(db, identity, p)
+    log_event(db, "user", sess["user_id"], "swarm.sync_catalogs", None,
+              request.client.host if request.client else None, True, {"peers": len(peers)})
+    return {"peers": results}
 
 
 @router.get("/audit")

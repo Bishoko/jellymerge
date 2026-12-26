@@ -1,4 +1,4 @@
-"""Background peer health monitor with circuit-breaker tolerance.
+"""Background peer health monitor and catalog sync with circuit-breaker tolerance.
 
 If a peer node disconnects or crashes, only its shares are flagged degraded/offline —
 the rest of the swarm, local Jellyfin, Web UI, and Seerr stay 100% online.
@@ -14,8 +14,14 @@ import httpx
 
 from jellymerge.config import Settings
 from jellymerge.db import Database
+from jellymerge.security import NodeIdentity
 
 log = logging.getLogger("jellymerge.health")
+
+
+def _signer_node_id(db: Database, peer_id: str) -> str:
+    """Use the ID assigned to us by the peer during join, or fall back to our local_node_id."""
+    return db.get_meta(f"my_id_at_{peer_id}") or db.get_meta("local_node_id") or ""
 
 
 async def check_peer_once(db: Database, node_row, timeout_s: float = 5.0) -> str:
@@ -48,12 +54,138 @@ async def check_peer_once(db: Database, node_row, timeout_s: float = 5.0) -> str
         return "offline"
 
 
-async def health_loop(db: Database, settings: Settings, stop_event: asyncio.Event) -> None:
+def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
+    """Upsert shares and catalog items received from a peer without destroying local shares."""
+    now = int(time.time())
+    shares = payload.get("shares") or []
+    items = payload.get("items") or []
+    seen_share_ids = set()
+    synced_shares = 0
+
+    for s in shares:
+        sid = s.get("id")
+        if not sid:
+            continue
+        seen_share_ids.add(sid)
+        # Ensure unique share name if colliding with another node's share
+        base_name = s.get("name") or f"remote-{sid[:6]}"
+        conflict = db.fetchone("SELECT id FROM shares WHERE name=? AND id!=?", (base_name, sid))
+        share_name = f"{base_name}-{peer_id[:6]}" if conflict else base_name
+        existing = db.fetchone("SELECT id, node_id FROM shares WHERE id=?", (sid,))
+        if existing and existing["node_id"] != peer_id:
+            continue
+        if existing:
+            db.execute(
+                """UPDATE shares SET name=?, virtual_root=?, media_type=?, read_only_default=?,
+                          hide_origin_default=?, quota_bytes=?, enabled=1, updated_at=?
+                   WHERE id=? AND node_id=?""",
+                (
+                    share_name,
+                    s.get("virtual_root") or base_name,
+                    s.get("media_type") or "mixed",
+                    int(bool(s.get("read_only_default", True))),
+                    int(bool(s.get("hide_origin_default", True))),
+                    s.get("quota_bytes"),
+                    now,
+                    sid,
+                    peer_id,
+                ),
+            )
+        else:
+            db.execute(
+                """INSERT INTO shares
+                   (id, node_id, name, virtual_root, media_type, local_path, read_only_default,
+                    hide_origin_default, quota_bytes, enabled, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, ?, ?)""",
+                (
+                    sid,
+                    peer_id,
+                    share_name,
+                    s.get("virtual_root") or base_name,
+                    s.get("media_type") or "mixed",
+                    int(bool(s.get("read_only_default", True))),
+                    int(bool(s.get("hide_origin_default", True))),
+                    s.get("quota_bytes"),
+                    now,
+                    now,
+                ),
+            )
+        synced_shares += 1
+
+    seen_item_ids = set()
+    synced_items = 0
+    for it in items:
+        iid = it.get("id")
+        sid = it.get("share_id")
+        if not iid or not sid or sid not in seen_share_ids:
+            continue
+        seen_item_ids.add(iid)
+        rel_path = it.get("rel_path") or it.get("virtual_path") or iid
+        vpath = it.get("virtual_path") or rel_path
+        ex = db.fetchone("SELECT id FROM catalog_items WHERE share_id=? AND rel_path=?", (sid, rel_path))
+        if ex:
+            db.execute(
+                """UPDATE catalog_items
+                   SET virtual_path=?, media_type=?, size_bytes=?, mtime=?, available=?, last_indexed_at=?
+                   WHERE id=?""",
+                (vpath, it.get("media_type") or "mixed", int(it.get("size_bytes") or 0),
+                 int(it.get("mtime") or 0), int(bool(it.get("available", True))), now, ex["id"]),
+            )
+        else:
+            db.execute(
+                """INSERT INTO catalog_items
+                   (id, share_id, node_id, virtual_path, rel_path, media_type, size_bytes, mtime, available, last_indexed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (iid, sid, peer_id, vpath, rel_path, it.get("media_type") or "mixed",
+                 int(it.get("size_bytes") or 0), int(it.get("mtime") or 0),
+                 int(bool(it.get("available", True))), now),
+            )
+        synced_items += 1
+
+    # Mark disappeared items from this peer unavailable (never delete!)
+    for row in db.fetchall("SELECT id FROM catalog_items WHERE node_id=?", (peer_id,)):
+        if row["id"] not in seen_item_ids:
+            db.execute("UPDATE catalog_items SET available=0 WHERE id=?", (row["id"],))
+
+    return {"shares": synced_shares, "items": synced_items}
+
+
+async def sync_peer_catalog_once(db: Database, identity: NodeIdentity, node_row, timeout_s: float = 15.0) -> dict:
+    path = "/api/peer/catalog"
+    url = node_row["url"].rstrip("/") + path
+    my_id = _signer_node_id(db, node_row["id"])
+    headers = identity.sign_request("GET", path, b"", my_id)
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s, verify=True) as client:
+            resp = await client.get(url, headers=headers)
+        if resp.status_code != 200:
+            return {"status": "error", "error": f"HTTP {resp.status_code}: {resp.text[:160]}"}
+        res = apply_remote_catalog(db, node_row["id"], resp.json())
+        return {"status": "ok", **res}
+    except Exception as exc:
+        return {"status": "offline", "error": str(exc)[:200]}
+
+
+async def health_loop(
+    db: Database,
+    settings: Settings,
+    stop_event: asyncio.Event,
+    identity: NodeIdentity | None = None,
+) -> None:
+    tick = 0
     while not stop_event.is_set():
         peers = db.fetchall("SELECT * FROM nodes WHERE is_local=0 AND revoked=0")
         if peers:
-            await asyncio.gather(*(check_peer_once(db, p) for p in peers), return_exceptions=True)
-        # Also mark local node online and purge expired sessions
+            statuses = await asyncio.gather(*(check_peer_once(db, p) for p in peers), return_exceptions=True)
+            # Pull remote catalogs every 2 ticks (~60s) from online peers
+            if identity is not None and tick % 2 == 0:
+                online_peers = [p for p, st in zip(peers, statuses) if st == "online"]
+                if online_peers:
+                    await asyncio.gather(
+                        *(sync_peer_catalog_once(db, identity, p) for p in online_peers),
+                        return_exceptions=True,
+                    )
+        tick += 1
         now = int(time.time())
         db.execute("UPDATE nodes SET status='online', last_seen=?, updated_at=? WHERE is_local=1 AND revoked=0", (now, now))
         db.purge_expired_sessions()

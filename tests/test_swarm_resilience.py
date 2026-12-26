@@ -50,3 +50,65 @@ def test_offline_node_preserves_swarm_and_strm(tmp_path: Path):
     assert topo["summary"]["online_nodes"] == 1
     assert topo["summary"]["offline_nodes"] == 1
     assert (tmp_path / "strm" / "local" / "local_movie.strm").is_file()
+
+
+def test_peer_catalog_export_and_acl_filtering(tmp_path: Path):
+    from jellymerge.security import NodeIdentity
+    from jellymerge.services.health import apply_remote_catalog
+
+    media_pub = tmp_path / "pub"
+    media_priv = tmp_path / "priv"
+    media_pub.mkdir()
+    media_priv.mkdir()
+    (media_pub / "public_film.mkv").write_bytes(b"pub")
+    (media_priv / "private_film.mkv").write_bytes(b"priv")
+
+    cfg = Settings(data_dir=tmp_path / "data", strm_dir=tmp_path / "strm", node_name="node-a", public_url="http://a:1816")
+    app = create_app(cfg, enable_background_health=False)
+    client = TestClient(app)
+    csrf = client.post(
+        "/api/auth/setup",
+        json={"username": "admin", "password": "StrongPassword!123", "node_name": "node-a"},
+    ).json()["csrf_token"]
+
+    pub_s = client.post("/api/storage/shares", headers={"X-CSRF-Token": csrf},
+                        json={"name": "pub", "local_path": str(media_pub), "media_type": "movies"}).json()
+    priv_s = client.post("/api/storage/shares", headers={"X-CSRF-Token": csrf},
+                         json={"name": "priv", "local_path": str(media_priv), "media_type": "movies"}).json()
+
+    inv = client.post("/api/swarm/invites", headers={"X-CSRF-Token": csrf}, json={"target_role": "member"}).json()
+    pk = NodeIdentity.load_or_create(tmp_path / "peer_b.pem")
+    pid = client.post(
+        "/api/peer/pair",
+        json={"invite_token": inv["invite_token"], "node_name": "node-b", "url": "http://b:1816", "public_key_b64": pk.public_key_b64},
+    ).json()["assigned_node_id"]
+
+    # Deny read on priv share for node-b
+    client.put(
+        f"/api/storage/shares/{priv_s['id']}/acls",
+        headers={"X-CSRF-Token": csrf},
+        json={"node_id": pid, "can_read": False, "can_write": False, "can_see_origin": False},
+    )
+
+    hdrs = pk.sign_request("GET", "/api/peer/catalog", b"", pid)
+    cat = client.get("/api/peer/catalog", headers=hdrs)
+    assert cat.status_code == 200
+    body = cat.json()
+    assert [s["name"] for s in body["shares"]] == ["pub"]
+    assert [i["virtual_path"] for i in body["items"]] == ["pub/public_film.mkv"]
+    assert body["items"][0]["origin"] == "virtual"
+
+    # Simulate node-b importing the remote catalog into its own DB
+    cfg_b = Settings(data_dir=tmp_path / "data_b", strm_dir=tmp_path / "strm_b", node_name="node-b", public_url="http://b:1816")
+    app_b = create_app(cfg_b, enable_background_health=False)
+    db_b = app_b.state.db
+    import time
+    now = int(time.time())
+    db_b.execute(
+        """INSERT INTO nodes (id, name, url, public_key_b64, role, is_local, status, created_at, updated_at)
+           VALUES ('node-a-id', 'node-a', 'http://a:1816', 'k', 'admin', 0, 'online', ?, ?)""",
+        (now, now),
+    )
+    res = apply_remote_catalog(db_b, "node-a-id", body)
+    assert res == {"shares": 1, "items": 1}
+    assert db_b.fetchone("SELECT name, local_path FROM shares WHERE id=?", (pub_s["id"],))["local_path"] is None

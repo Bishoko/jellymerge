@@ -55,7 +55,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
         stop_ev = asyncio.Event()
         task = None
         if enable_background_health:
-            task = asyncio.create_task(health_loop(db, cfg, stop_ev))
+            task = asyncio.create_task(health_loop(db, cfg, stop_ev, identity=identity))
         try:
             yield
         finally:

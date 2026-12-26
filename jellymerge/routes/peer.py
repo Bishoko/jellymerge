@@ -123,31 +123,54 @@ def pair_peer(payload: PairRequest, request: Request, db: Database = Depends(get
 
 @router.get("/catalog")
 def peer_catalog(peer: dict = Depends(verify_peer_signature), db: Database = Depends(get_db)) -> dict:
-    """Return catalog items the calling peer has ACL read permission for."""
-    rows = db.fetchall(
-        """SELECT c.id, c.share_id, c.virtual_path, c.rel_path, c.media_type, c.size_bytes,
-                  c.available, s.name AS share_name, s.hide_origin_default, n.name AS origin_name
-           FROM catalog_items c
-           JOIN shares s ON s.id=c.share_id
-           JOIN nodes n ON n.id=c.node_id
-           WHERE s.enabled=1"""
+    """Return shares and catalog items the calling peer has ACL read permission for."""
+    share_rows = db.fetchall(
+        """SELECT s.*, n.name AS origin_name
+           FROM shares s JOIN nodes n ON n.id=s.node_id
+           WHERE s.enabled=1 AND n.is_local=1"""
     )
-    items = []
-    for r in rows:
-        acl = db.fetchone("SELECT * FROM share_acls WHERE share_id=? AND node_id=?", (r["share_id"], peer["id"]))
+    allowed_shares = []
+    allowed_map = {}
+    for s in share_rows:
+        acl = db.fetchone("SELECT * FROM share_acls WHERE share_id=? AND node_id=?", (s["id"], peer["id"]))
         if acl and not acl["can_read"]:
             continue
-        hide = bool(r["hide_origin_default"]) if not acl else (not bool(acl["can_see_origin"]))
-        items.append({
-            "id": r["id"],
-            "share_name": r["share_name"],
-            "virtual_path": r["virtual_path"],
-            "media_type": r["media_type"],
-            "size_bytes": r["size_bytes"],
-            "available": bool(r["available"]),
-            "origin": "virtual" if hide else r["origin_name"],
+        hide = bool(s["hide_origin_default"]) if not acl else (not bool(acl["can_see_origin"]))
+        allowed_map[s["id"]] = (s, hide)
+        allowed_shares.append({
+            "id": s["id"],
+            "name": s["name"],
+            "virtual_root": s["virtual_root"],
+            "media_type": s["media_type"],
+            "read_only_default": bool(s["read_only_default"]) if not acl else (not bool(acl["can_write"])),
+            "hide_origin_default": hide,
+            "quota_bytes": acl["quota_bytes"] if (acl and acl["quota_bytes"] is not None) else s["quota_bytes"],
+            "enabled": True,
         })
-    return {"peer_id": peer["id"], "items": items}
+
+    items = []
+    if allowed_map:
+        placeholders = ",".join("?" for _ in allowed_map)
+        rows = db.fetchall(
+            f"""SELECT id, share_id, virtual_path, rel_path, media_type, size_bytes, mtime, available
+                FROM catalog_items WHERE share_id IN ({placeholders})""",
+            tuple(allowed_map.keys()),
+        )
+        for r in rows:
+            s, hide = allowed_map[r["share_id"]]
+            items.append({
+                "id": r["id"],
+                "share_id": r["share_id"],
+                "share_name": s["name"],
+                "virtual_path": r["virtual_path"],
+                "rel_path": r["rel_path"],
+                "media_type": r["media_type"],
+                "size_bytes": r["size_bytes"],
+                "mtime": r["mtime"],
+                "available": bool(r["available"]),
+                "origin": "virtual" if hide else s["origin_name"],
+            })
+    return {"peer_id": peer["id"], "shares": allowed_shares, "items": items}
 
 
 @router.post("/heartbeat")
