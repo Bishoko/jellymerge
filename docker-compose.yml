@@ -1,0 +1,31 @@
+services:
+  jellymerge:
+    build: .
+    image: ghcr.io/bishoko/jellymerge:latest
+    container_name: jellymerge
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    ports:
+      - "${JELLYMERGE_PORT:-1816}:1816"
+    environment:
+      - JELLYMERGE_NODE_NAME=${JELLYMERGE_NODE_NAME:-my-jellymerge-node}
+      - JELLYMERGE_PUBLIC_URL=${JELLYMERGE_PUBLIC_URL:-http://localhost:1816}
+      - JELLYMERGE_COOKIE_SECURE=${JELLYMERGE_COOKIE_SECURE:-false}
+      - JELLYMERGE_ALLOWED_ORIGINS=${JELLYMERGE_ALLOWED_ORIGINS:-}
+      - JELLYMERGE_MASTER_KEY=${JELLYMERGE_MASTER_KEY:-}
+    volumes:
+      - ${JELLYMERGE_DATA_DIR:-./data}:/data
+      - ${JELLYMERGE_STRM_DIR:-./strm}:/strm
+      # Mount media read-only by default; switch to :rw only if you enable write ACLs
+      - ${JELLYMERGE_MEDIA_DIR:-./media}:/media:ro
+      # Optional: mount Jellyfin backups dir for offline DB merge
+      # - ./jf-backups:/backups
+      # Optional: mount mTLS certs for direct internet HTTPS/mTLS
+      # - ./certs:/certs:ro

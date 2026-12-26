@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+data/
+*.db
+*.db-wal
+*.db-shm
+.master.key
+node_key.pem
+node_cert.pem
+.env
+.DS_Store

@@ -1,0 +1,40 @@
+[project]
+name = "jellymerge"
+version = "0.1.0"
+description = "Security-first, single-container Jellyfin swarm manager: merge/sync libraries, users, Seerr, and storage across friends' nodes."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30,<1.0",
+    "httpx[http2]>=0.27,<1.0",
+    "cryptography>=43.0,<46.0",
+    "argon2-cffi>=23.1,<25.0",
+    "pydantic>=2.7,<3.0",
+    "python-multipart>=0.0.9,<1.0",
+    "aiofiles>=24.1,<25.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<9.0",
+    "pytest-asyncio>=0.24,<1.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["jellymerge*"]
+
+[tool.setuptools.package-data]
+jellymerge = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

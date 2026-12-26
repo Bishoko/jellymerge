@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jellymerge — Swarm Control Plane</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth / Setup view -->
+  <main id="auth-view" class="auth-shell hidden">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="brand-mark">JM</div>
+        <div>
+          <h1>Jellymerge</h1>
+          <p class="muted">Zero-trust Jellyfin swarm control plane</p>
+        </div>
+      </div>
+
+      <div id="setup-form-wrap" class="hidden">
+        <h2>First-time setup</h2>
+        <p class="muted small">Create the owner admin account for this node. This wizard locks permanently once completed.</p>
+        <form id="setup-form" class="stack">
+          <label>Node Name <input name="node_name" required value="my-jellymerge-node" /></label>
+          <label>Public / Tailscale URL <input name="public_url" placeholder="http://100.x.y.z:1816" /></label>
+          <label>Admin Username <input name="username" required minlength="3" autocomplete="username" /></label>
+          <label>Admin Password (min 10 chars) <input name="password" type="password" required minlength="10" autocomplete="new-password" /></label>
+          <button type="submit" class="btn primary">Initialize Node</button>
+          <div id="setup-error" class="error-box hidden"></div>
+        </form>
+      </div>
+
+      <div id="login-form-wrap" class="hidden">
+        <h2>Sign in</h2>
+        <form id="login-form" class="stack">
+          <label>Username <input name="username" required autocomplete="username" /></label>
+          <label>Password <input name="password" type="password" required autocomplete="current-password" /></label>
+          <button type="submit" class="btn primary">Sign In</button>
+          <div id="login-error" class="error-box hidden"></div>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <!-- Main App Shell -->
+  <div id="app-view" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="brand compact">
+        <div class="brand-mark">JM</div>
+        <div>
+          <div class="brand-name">Jellymerge</div>
+          <div id="sidebar-node" class="muted tiny">node</div>
+        </div>
+      </div>
+      <nav id="nav-tabs" class="nav">
+        <button data-tab="topology" class="nav-btn active">Swarm Visualizer</button>
+        <button data-tab="nodes" class="nav-btn">Nodes &amp; Permissions</button>
+        <button data-tab="invites" class="nav-btn">Invites &amp; Pairing</button>
+        <button data-tab="storage" class="nav-btn">Storage &amp; Virtual Drive</button>
+        <button data-tab="jellyfin" class="nav-btn">Jellyfin Merge &amp; Sync</button>
+        <button data-tab="seerr" class="nav-btn">Seerr Bridge</button>
+        <button data-tab="audit" class="nav-btn">Audit Log</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="whoami" class="muted tiny"></div>
+        <button id="logout-btn" class="btn ghost small-btn">Sign Out</button>
+      </div>
+    </aside>
+
+    <section class="content">
+      <header class="topbar">
+        <h2 id="page-title">Swarm Visualizer</h2>
+        <div class="topbar-actions">
+          <span id="health-pill" class="pill ok">Live</span>
+          <button id="refresh-btn" class="btn ghost small-btn">Refresh</button>
+        </div>
+      </header>
+
+      <!-- Tab: Topology Visualizer -->
+      <div id="tab-topology" class="tab-panel active">
+        <div id="stats-row" class="stats-grid"></div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Node Topology</h3>
+            <span class="muted small">Click a node to inspect status, role, network mode &amp; shares. Offline nodes degrade gracefully without bringing down the swarm.</span>
+          </div>
+          <div class="topo-wrap">
+            <svg id="topo-svg" viewBox="0 0 920 420" role="img" aria-label="Swarm node topology visualizer"></svg>
+            <div id="topo-inspector" class="inspector hidden"></div>
+          </div>
+          <div class="legend">
+            <span><i class="dot online"></i> Online</span>
+            <span><i class="dot degraded"></i> Degraded</span>
+            <span><i class="dot offline"></i> Offline (isolated)</span>
+            <span><i class="line rw"></i> Storage RW</span>
+            <span><i class="line ro"></i> Storage RO</span>
+            <span><i class="line sync"></i> Sync / Peer</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Nodes & Permissions -->
+      <div id="tab-nodes" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <h3>Swarm Nodes &amp; Roles</h3>
+            <span class="muted small">Control who can admin the swarm, Jellyfin mode (merged / synced / standalone), and network mode (overlay / direct mTLS / relay).</span>
+          </div>
+          <div id="nodes-table" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Invites & Pairing -->
+      <div id="tab-invites" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Generate Single-Use Invite</h3>
+            <form id="invite-form" class="stack">
+              <label>Role
+                <select name="target_role">
+                  <option value="member">member</option>
+                  <option value="storage">storage (HDD peer)</option>
+                  <option value="admin">admin (full swarm control)</option>
+                </select>
+              </label>
+              <label>Jellyfin Mode
+                <select name="target_jellyfin_mode">
+                  <option value="standalone">standalone (keep own Jellyfin)</option>
+                  <option value="synced">synced (API watch-state sync)</option>
+                  <option value="merged">merged (consolidate DB into primary)</option>
+                </select>
+              </label>
+              <label>Expires in (seconds) <input name="ttl_seconds" type="number" value="900" min="60" max="86400" /></label>
+              <label>Note <input name="note" placeholder="e.g. Friend's 10TB node" /></label>
+              <label class="checkbox"><input name="can_admin_swarm" type="checkbox" /> Allow swarm admin</label>
+              <label class="checkbox"><input name="can_write_default" type="checkbox" /> Allow storage write by default</label>
+              <label class="checkbox"><input name="can_see_origin_default" type="checkbox" /> Allow seeing origin node IPs/names</label>
+              <button type="submit" class="btn primary">Create Invite</button>
+            </form>
+            <div id="invite-result" class="callout hidden"></div>
+          </div>
+
+          <div class="card">
+            <h3>Join Another Swarm</h3>
+            <form id="join-form" class="stack">
+              <label>Hub URL <input name="hub_url" required placeholder="http://100.x.y.z:1816" /></label>
+              <label>Invite Token <input name="invite_token" required placeholder="jm_..." /></label>
+              <label>Network Mode
+                <select name="network_mode">
+                  <option value="overlay">overlay (Tailscale / WireGuard)</option>
+                  <option value="direct_mtls">direct_mtls (HTTPS / mTLS)</option>
+                  <option value="relay">relay (hide origin IP via hub)</option>
+                </select>
+              </label>
+              <label>Bandwidth Hint (Mbps) <input name="bandwidth_hint_mbps" type="number" min="1" placeholder="100" /></label>
+              <button type="submit" class="btn primary">Pair With Hub</button>
+              <div id="join-result" class="callout hidden"></div>
+            </form>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Recent Invites</h3>
+          <div id="invites-table" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Storage & Virtual Drive -->
+      <div id="tab-storage" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Publish Storage Share</h3>
+            <form id="share-form" class="stack">
+              <label>Share Name <input name="name" required placeholder="movies-10tb" /></label>
+              <label>Local Path inside Container <input name="local_path" required placeholder="/media/movies" /></label>
+              <label>Virtual Drive Root <input name="virtual_root" placeholder="movies" /></label>
+              <label>Media Type
+                <select name="media_type">
+                  <option value="movies">movies</option>
+                  <option value="series">series</option>
+                  <option value="music">music</option>
+                  <option value="books">books</option>
+                  <option value="mixed">mixed</option>
+                </select>
+              </label>
+              <label class="checkbox"><input name="read_only_default" type="checkbox" checked /> Read-only by default</label>
+              <label class="checkbox"><input name="hide_origin_default" type="checkbox" checked /> Hide origin node (virtual drive mode)</label>
+              <button type="submit" class="btn primary">Add &amp; Index Share</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Generate .strm Library Files</h3>
+            <p class="muted small">Offline peers' .strm files are preserved so watch history is never lost during temporary disconnects.</p>
+            <form id="strm-form" class="stack">
+              <label>Stream Mode
+                <select name="stream_mode">
+                  <option value="auto">auto (respect node ACL)</option>
+                  <option value="relay">relay (through this node)</option>
+                  <option value="direct">direct (stream straight from peer)</option>
+                </select>
+              </label>
+              <label>Token TTL (seconds) <input name="token_ttl_seconds" type="number" value="86400" min="60" max="604800" /></label>
+              <button type="submit" class="btn primary">Sync .strm Files</button>
+            </form>
+            <div id="strm-result" class="callout hidden"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Published Shares</h3>
+          <div id="shares-table" class="table-wrap"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Virtual Drive Catalog</h3>
+            <input id="catalog-search" class="inline-input" placeholder="Search virtual path..." />
+          </div>
+          <div id="catalog-table" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Jellyfin Merge & Sync -->
+      <div id="tab-jellyfin" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Local Jellyfin Connector</h3>
+            <p class="muted small">API keys are encrypted at rest with Fernet and never sent to peers or back to the browser.</p>
+            <form id="jf-form" class="stack">
+              <label>Jellyfin URL <input name="url" required placeholder="http://jellyfin:8096" /></label>
+              <label>API Key <input name="api_key" type="password" required /></label>
+              <label>DB Path (optional, for offline merge) <input name="db_path" placeholder="/jf-config/data/jellyfin.db" /></label>
+              <button type="submit" class="btn primary">Save &amp; Test Connection</button>
+            </form>
+            <div id="jf-status" class="callout hidden"></div>
+          </div>
+
+          <div class="card">
+            <h3>Offline DB Merger (Backup → Dry-Run → Apply)</h3>
+            <p class="muted small">Never share one live SQLite DB across two Jellyfin instances. Use this tool for safe offline consolidation, or API watch-state sync for live nodes.</p>
+            <form id="merge-form" class="stack">
+              <label>Source DB (read-only) <input name="src_db" required placeholder="/backups/nodeA/jellyfin.db" /></label>
+              <label>Destination DB <input name="dst_db" required placeholder="/backups/nodeB/jellyfin.db" /></label>
+              <label>Path Map (OLD=NEW) <input name="path_map" placeholder="/media/=/Users/j/NasFilms/" /></label>
+              <div class="btn-row">
+                <button type="submit" data-apply="false" class="btn">Dry-Run Preview</button>
+                <button type="submit" data-apply="true" class="btn danger">Backup &amp; Apply Merge</button>
+              </div>
+            </form>
+            <pre id="merge-output" class="code-box hidden"></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Seerr Bridge -->
+      <div id="tab-seerr" class="tab-panel">
+        <div class="two-col">
+          <div class="card">
+            <h3>Seerr Connector</h3>
+            <form id="seerr-form" class="stack">
+              <label>Seerr URL <input name="url" required placeholder="http://seerr:5055" /></label>
+              <label>API Key <input name="api_key" type="password" required /></label>
+              <button type="submit" class="btn primary">Save &amp; Test</button>
+            </form>
+            <div id="seerr-status" class="callout hidden"></div>
+          </div>
+          <div class="card">
+            <h3>Search &amp; Request</h3>
+            <form id="seerr-search-form" class="row-form">
+              <input name="q" required placeholder="Search movie or TV show..." />
+              <button type="submit" class="btn primary">Search</button>
+            </form>
+            <div id="seerr-results" class="table-wrap"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Swarm Requests</h3>
+          <div id="seerr-requests" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- Tab: Audit Log -->
+      <div id="tab-audit" class="tab-panel">
+        <div class="card">
+          <h3>Security Audit Log</h3>
+          <div id="audit-table" class="table-wrap"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

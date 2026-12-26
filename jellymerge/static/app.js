@@ -1,0 +1,580 @@
+(() => {
+  "use strict";
+
+  const state = {
+    csrf: null,
+    user: null,
+    tab: "topology",
+    topology: null,
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+
+  function toast(msg, isErr = false) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.style.borderColor = isErr ? "var(--err)" : "var(--accent)";
+    el.classList.remove("hidden");
+    setTimeout(() => el.classList.add("hidden"), 3500);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+    if (state.csrf && opts.method && opts.method !== "GET") {
+      headers["X-CSRF-Token"] = state.csrf;
+    }
+    const resp = await fetch(path, Object.assign({ credentials: "same-origin", headers }, opts));
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.detail || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  function fmtBytes(b) {
+    if (!b) return "0 B";
+    const u = ["B", "KB", "MB", "GB", "TB"];
+    let i = 0, v = b;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${u[i]}`;
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    return new Date(ts * 1000).toLocaleString();
+  }
+
+  async function boot() {
+    const status = await api("/api/auth/status");
+    if (!status.authenticated) {
+      $("#app-view").classList.add("hidden");
+      $("#auth-view").classList.remove("hidden");
+      if (!status.initialized) {
+        $("#setup-form-wrap").classList.remove("hidden");
+        $("#login-form-wrap").classList.add("hidden");
+      } else {
+        $("#setup-form-wrap").classList.add("hidden");
+        $("#login-form-wrap").classList.remove("hidden");
+      }
+      return;
+    }
+    state.csrf = status.csrf_token;
+    state.user = status.user;
+    $("#auth-view").classList.add("hidden");
+    $("#app-view").classList.remove("hidden");
+    $("#sidebar-node").textContent = status.node_name;
+    $("#whoami").textContent = `${status.user.username} (${status.user.role})`;
+    await refreshTab();
+  }
+
+  function switchTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+    const labels = {
+      topology: "Swarm Visualizer",
+      nodes: "Nodes & Permissions",
+      invites: "Invites & Pairing",
+      storage: "Storage & Virtual Drive",
+      jellyfin: "Jellyfin Merge & Sync",
+      seerr: "Seerr Bridge",
+      audit: "Audit Log",
+    };
+    $("#page-title").textContent = labels[tab] || tab;
+    refreshTab();
+  }
+
+  async function refreshTab() {
+    try {
+      if (state.tab === "topology") await loadTopology();
+      else if (state.tab === "nodes") await loadNodes();
+      else if (state.tab === "invites") await loadInvites();
+      else if (state.tab === "storage") await loadStorage();
+      else if (state.tab === "jellyfin") await loadJellyfin();
+      else if (state.tab === "seerr") await loadSeerr();
+      else if (state.tab === "audit") await loadAudit();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive SVG Node Topology Visualizer
+  // -------------------------------------------------------------------------
+  async function loadTopology() {
+    const topo = await api("/api/swarm/topology");
+    state.topology = topo;
+    const s = topo.summary;
+    $("#stats-row").innerHTML = [
+      ["Total Nodes", s.total_nodes],
+      ["Online", s.online_nodes],
+      ["Offline (isolated)", s.offline_nodes],
+      ["Shares", s.total_shares],
+      ["Available Items", `${s.available_items} / ${s.total_items}`],
+    ].map(([k, v]) => `<div class="stat-card"><div class="stat-label">${esc(k)}</div><div class="stat-value">${esc(v)}</div></div>`).join("");
+
+    renderTopologySVG(topo);
+  }
+
+  function renderTopologySVG(topo) {
+    const svg = $("#topo-svg");
+    const ns = "http://www.w3.org/2000/svg";
+    svg.innerHTML = "";
+    const W = 920, H = 400;
+    const cx = W / 2, cy = H / 2;
+    const nodes = topo.nodes || [];
+    const pos = {};
+    const localIdx = nodes.findIndex((n) => n.is_local);
+    const others = nodes.filter((_, i) => i !== localIdx);
+    if (localIdx >= 0) pos[nodes[localIdx].id] = { x: cx, y: cy };
+    const radius = Math.min(280, Math.max(150, others.length * 48));
+    others.forEach((n, i) => {
+      const ang = (2 * Math.PI * i) / Math.max(1, others.length) - Math.PI / 2;
+      pos[n.id] = { x: cx + radius * Math.cos(ang), y: cy + (radius * 0.58) * Math.sin(ang) };
+    });
+
+    // Subtle grid rings
+    [95, 195].forEach((r) => {
+      const c = document.createElementNS(ns, "ellipse");
+      c.setAttribute("cx", cx); c.setAttribute("cy", cy);
+      c.setAttribute("rx", r * 1.45); c.setAttribute("ry", r * 0.85);
+      c.setAttribute("fill", "none"); c.setAttribute("stroke", "#1c273b");
+      c.setAttribute("stroke-dasharray", "4 6");
+      svg.appendChild(c);
+    });
+
+    // Edges
+    (topo.edges || []).forEach((e) => {
+      const a = pos[e.source], b = pos[e.target];
+      if (!a || !b) return;
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", a.x); line.setAttribute("y1", a.y);
+      line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
+      const color = e.status === "offline" ? "#f87171" : (e.kind === "storage_rw" ? "#4dd0e1" : (e.kind === "storage_ro" ? "#6c8cff" : "#34d399"));
+      line.setAttribute("stroke", color);
+      line.setAttribute("stroke-width", e.kind.startsWith("storage") ? "2.6" : "1.8");
+      if (e.status === "offline") line.setAttribute("stroke-dasharray", "6 5");
+      line.setAttribute("opacity", "0.75");
+      svg.appendChild(line);
+
+      const lbl = document.createElementNS(ns, "text");
+      lbl.setAttribute("x", (a.x + b.x) / 2);
+      lbl.setAttribute("y", (a.y + b.y) / 2 - 6);
+      lbl.setAttribute("fill", "#8b9bb8");
+      lbl.setAttribute("font-size", "10");
+      lbl.setAttribute("text-anchor", "middle");
+      lbl.textContent = e.kind.replace("_", " ");
+      svg.appendChild(lbl);
+    });
+
+    // Nodes
+    nodes.forEach((n) => {
+      const p = pos[n.id];
+      const g = document.createElementNS(ns, "g");
+      g.setAttribute("transform", `translate(${p.x}, ${p.y})`);
+      g.style.cursor = "pointer";
+
+      const stColor = n.status === "online" ? "#34d399" : (n.status === "degraded" ? "#fbbf24" : "#f87171");
+      const box = document.createElementNS(ns, "rect");
+      box.setAttribute("x", -82); box.setAttribute("y", -34);
+      box.setAttribute("width", 164); box.setAttribute("height", 68);
+      box.setAttribute("rx", 12);
+      box.setAttribute("fill", n.is_local ? "#1c2842" : "#131a27");
+      box.setAttribute("stroke", stColor);
+      box.setAttribute("stroke-width", n.is_local ? "2.5" : "1.8");
+      g.appendChild(box);
+
+      const dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("cx", -64); dot.setAttribute("cy", -12); dot.setAttribute("r", 5);
+      dot.setAttribute("fill", stColor);
+      g.appendChild(dot);
+
+      const name = document.createElementNS(ns, "text");
+      name.setAttribute("x", -52); name.setAttribute("y", -8);
+      name.setAttribute("fill", "#e6edf7"); name.setAttribute("font-size", "13"); name.setAttribute("font-weight", "700");
+      name.textContent = n.name.length > 16 ? n.name.slice(0, 15) + "…" : n.name;
+      g.appendChild(name);
+
+      const meta = document.createElementNS(ns, "text");
+      meta.setAttribute("x", -64); meta.setAttribute("y", 10);
+      meta.setAttribute("fill", "#8b9bb8"); meta.setAttribute("font-size", "10.5");
+      meta.textContent = `${n.role} · ${n.jellyfin_mode} · ${n.network_mode}`;
+      g.appendChild(meta);
+
+      const sub = document.createElementNS(ns, "text");
+      sub.setAttribute("x", -64); sub.setAttribute("y", 25);
+      sub.setAttribute("fill", "#6c8cff"); sub.setAttribute("font-size", "10");
+      sub.textContent = `${(n.shares || []).length} shares · ${n.available_items}/${n.catalog_items} items`;
+      g.appendChild(sub);
+
+      g.addEventListener("click", () => showNodeInspector(n));
+      svg.appendChild(g);
+    });
+  }
+
+  function showNodeInspector(n) {
+    const el = $("#topo-inspector");
+    el.classList.remove("hidden");
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong>${esc(n.name)}</strong>
+        <span class="pill ${esc(n.status)}">${esc(n.status)}</span>
+      </div>
+      <div><span class="muted">Role:</span> ${esc(n.role)} ${n.can_admin_swarm ? "(swarm admin)" : ""}</div>
+      <div><span class="muted">Jellyfin mode:</span> ${esc(n.jellyfin_mode)}</div>
+      <div><span class="muted">Network:</span> ${esc(n.network_mode)}</div>
+      <div><span class="muted">Storage:</span> ${esc(fmtBytes(n.total_bytes))} (${esc(n.available_items)}/${esc(n.catalog_items)})</div>
+      <div><span class="muted">Last seen:</span> ${esc(fmtTime(n.last_seen))}</div>
+      ${n.last_error ? `<div class="error-box">${esc(n.last_error)}</div>` : ""}
+      <button class="btn ghost small-btn" id="close-insp" style="margin-top:8px;width:100%;">Close</button>
+    `;
+    $("#close-insp").onclick = () => el.classList.add("hidden");
+  }
+
+  // -------------------------------------------------------------------------
+  // Nodes & Permissions
+  // -------------------------------------------------------------------------
+  async function loadNodes() {
+    const nodes = await api("/api/swarm/nodes");
+    const rows = nodes.map((n) => `
+      <tr>
+        <td><strong>${esc(n.name)}</strong> ${n.is_local ? '<span class="pill">local</span>' : ""}</td>
+        <td><span class="pill ${esc(n.status)}">${esc(n.status)}</span></td>
+        <td>${esc(n.role)} ${n.can_admin_swarm ? "★" : ""}</td>
+        <td>${esc(n.jellyfin_mode)}</td>
+        <td>${esc(n.network_mode)}</td>
+        <td class="tiny muted">${esc(n.fingerprint ? n.fingerprint.slice(0, 12) + "…" : "—")}</td>
+        <td>
+          ${!n.is_local && !n.revoked && state.user.role === "admin"
+            ? `<button class="btn small-btn" data-check="${esc(n.id)}">Check</button>
+               <button class="btn danger small-btn" data-revoke="${esc(n.id)}">Revoke</button>`
+            : ""}
+        </td>
+      </tr>`).join("");
+    $("#nodes-table").innerHTML = `<table><thead><tr><th>Name</th><th>Status</th><th>Role</th><th>Jellyfin</th><th>Network</th><th>Key FP</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`;
+    document.querySelectorAll("[data-check]").forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/swarm/nodes/${b.dataset.check}/check`, { method: "POST" });
+        toast(`Status: ${res.status}`);
+        loadNodes();
+      };
+    });
+    document.querySelectorAll("[data-revoke]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Revoke this node's credentials immediately?")) return;
+        await api(`/api/swarm/nodes/${b.dataset.revoke}/revoke`, { method: "POST" });
+        toast("Node revoked");
+        loadNodes();
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Invites
+  // -------------------------------------------------------------------------
+  async function loadInvites() {
+    if (state.user.role !== "admin") {
+      $("#invites-table").innerHTML = '<p class="muted">Admin role required to view invites.</p>';
+      return;
+    }
+    const list = await api("/api/swarm/invites");
+    const rows = list.map((i) => `
+      <tr>
+        <td>${esc(i.target_role)}</td>
+        <td>${esc(i.target_jellyfin_mode)}</td>
+        <td>${esc(i.note || "—")}</td>
+        <td>${esc(fmtTime(i.expires_at))}</td>
+        <td>${i.used_at ? '<span class="pill">used</span>' : (i.expires_at * 1000 < Date.now() ? '<span class="pill offline">expired</span>' : '<span class="pill ok">active</span>')}</td>
+      </tr>`).join("");
+    $("#invites-table").innerHTML = `<table><thead><tr><th>Role</th><th>Jellyfin</th><th>Note</th><th>Expires</th><th>State</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Storage & Virtual Drive
+  // -------------------------------------------------------------------------
+  async function loadStorage() {
+    const shares = await api("/api/storage/shares");
+    const srows = shares.map((s) => `
+      <tr>
+        <td><strong>${esc(s.name)}</strong></td>
+        <td>${esc(s.virtual_root)}</td>
+        <td>${esc(s.media_type)}</td>
+        <td>${esc(s.node_name)} <span class="pill ${esc(s.node_status)}">${esc(s.node_status)}</span></td>
+        <td>${esc(s.item_count)} (${esc(fmtBytes(s.total_bytes))})</td>
+        <td>${s.read_only_default ? "RO" : "RW"} · ${s.hide_origin_default ? "Virtual" : "Direct"}</td>
+        <td><button class="btn small-btn" data-idx="${esc(s.id)}">Re-index</button></td>
+      </tr>`).join("");
+    $("#shares-table").innerHTML = `<table><thead><tr><th>Name</th><th>Virtual Root</th><th>Type</th><th>Origin</th><th>Size</th><th>Policy</th><th></th></tr></thead><tbody>${srows || '<tr><td colspan="7" class="muted">No shares yet.</td></tr>'}</tbody></table>`;
+    document.querySelectorAll("[data-idx]").forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/storage/shares/${b.dataset.idx}/index`, { method: "POST" });
+        toast(`Indexed ${res.indexed} items`);
+        loadStorage();
+      };
+    });
+    await loadCatalog();
+  }
+
+  async function loadCatalog() {
+    const q = ($("#catalog-search").value || "").trim();
+    const items = await api(`/api/storage/catalog?q=${encodeURIComponent(q)}&limit=100`);
+    const rows = items.map((it) => `
+      <tr>
+        <td>${esc(it.virtual_path)}</td>
+        <td>${esc(it.media_type)}</td>
+        <td>${esc(fmtBytes(it.size_bytes))}</td>
+        <td>${esc(it.origin)}</td>
+        <td><span class="pill ${it.available ? "online" : "offline"}">${it.available ? "available" : "offline"}</span></td>
+      </tr>`).join("");
+    $("#catalog-table").innerHTML = `<table><thead><tr><th>Virtual Path</th><th>Type</th><th>Size</th><th>Origin</th><th>State</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">Catalog empty.</td></tr>'}</tbody></table>`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Jellyfin & Seerr & Audit
+  // -------------------------------------------------------------------------
+  async function loadJellyfin() {
+    const info = await api("/api/jellyfin");
+    const box = $("#jf-status");
+    if (info.configured) {
+      box.classList.remove("hidden");
+      box.textContent = `Connected: ${info.url} — status: ${info.status}${info.last_error ? ` (${info.last_error})` : ""}`;
+    } else {
+      box.classList.add("hidden");
+    }
+  }
+
+  async function loadSeerr() {
+    const info = await api("/api/seerr");
+    const box = $("#seerr-status");
+    if (info.configured) {
+      box.classList.remove("hidden");
+      box.textContent = `Seerr: ${info.url} — status: ${info.status}`;
+    } else {
+      box.classList.add("hidden");
+    }
+    const reqs = await api("/api/seerr/requests");
+    const rows = reqs.map((r) => `<tr><td>${esc(r.title)}</td><td>${esc(r.media_type)}</td><td>${esc(r.tmdb_id)}</td><td>${esc(r.requested_by_user)}</td><td><span class="pill">${esc(r.status)}</span></td></tr>`).join("");
+    $("#seerr-requests").innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th>TMDB</th><th>By</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">No requests yet.</td></tr>'}</tbody></table>`;
+  }
+
+  async function loadAudit() {
+    if (state.user.role !== "admin") {
+      $("#audit-table").innerHTML = '<p class="muted">Admin role required.</p>';
+      return;
+    }
+    const rows = await api("/api/swarm/audit?limit=150");
+    const trs = rows.map((r) => `
+      <tr>
+        <td class="tiny">${esc(fmtTime(r.ts))}</td>
+        <td>${esc(r.actor_type)}:${esc((r.actor_id || "—").slice(0, 10))}</td>
+        <td><strong>${esc(r.action)}</strong></td>
+        <td class="tiny">${esc(r.target || "—")}</td>
+        <td><span class="pill ${r.ok ? "ok" : "offline"}">${r.ok ? "ok" : "denied"}</span></td>
+        <td class="tiny muted">${esc(r.detail || "")}</td>
+      </tr>`).join("");
+    $("#audit-table").innerHTML = `<table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead><tbody>${trs}</tbody></table>`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Event Bindings
+  // -------------------------------------------------------------------------
+  document.querySelectorAll(".nav-btn").forEach((b) => { b.onclick = () => switchTab(b.dataset.tab); });
+  $("#refresh-btn").onclick = refreshTab;
+  $("#logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); boot(); };
+  $("#catalog-search").oninput = () => loadCatalog();
+
+  $("#setup-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api("/api/auth/setup", {
+        method: "POST",
+        body: JSON.stringify({
+          node_name: f.node_name.value,
+          public_url: f.public_url.value || null,
+          username: f.username.value,
+          password: f.password.value,
+        }),
+      });
+      await boot();
+    } catch (err) {
+      $("#setup-error").textContent = err.message;
+      $("#setup-error").classList.remove("hidden");
+    }
+  };
+
+  $("#login-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username: f.username.value, password: f.password.value }),
+      });
+      await boot();
+    } catch (err) {
+      $("#login-error").textContent = err.message;
+      $("#login-error").classList.remove("hidden");
+    }
+  };
+
+  $("#invite-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/swarm/invites", {
+        method: "POST",
+        body: JSON.stringify({
+          target_role: f.target_role.value,
+          target_jellyfin_mode: f.target_jellyfin_mode.value,
+          ttl_seconds: Number(f.ttl_seconds.value),
+          note: f.note.value || null,
+          can_admin_swarm: f.can_admin_swarm.checked,
+          can_write_default: f.can_write_default.checked,
+          can_see_origin_default: f.can_see_origin_default.checked,
+        }),
+      });
+      const box = $("#invite-result");
+      box.classList.remove("hidden");
+      box.textContent = `ONE-TIME INVITE TOKEN (copy now, expires ${fmtTime(res.expires_at)}): ${res.invite_token}`;
+      loadInvites();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#join-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/swarm/join", {
+        method: "POST",
+        body: JSON.stringify({
+          hub_url: f.hub_url.value,
+          invite_token: f.invite_token.value,
+          network_mode: f.network_mode.value,
+          bandwidth_hint_mbps: f.bandwidth_hint_mbps.value ? Number(f.bandwidth_hint_mbps.value) : null,
+        }),
+      });
+      const box = $("#join-result");
+      box.classList.remove("hidden");
+      box.textContent = `Paired with hub: ${res.hub.name} (node ID: ${res.assigned_node_id})`;
+      toast("Joined swarm!");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#share-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/storage/shares", {
+        method: "POST",
+        body: JSON.stringify({
+          name: f.name.value,
+          local_path: f.local_path.value,
+          virtual_root: f.virtual_root.value || null,
+          media_type: f.media_type.value,
+          read_only_default: f.read_only_default.checked,
+          hide_origin_default: f.hide_origin_default.checked,
+        }),
+      });
+      toast(`Share created (${res.index.indexed} items indexed)`);
+      f.reset();
+      loadStorage();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#strm-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/sync/strm", {
+        method: "POST",
+        body: JSON.stringify({
+          stream_mode: f.stream_mode.value,
+          token_ttl_seconds: Number(f.token_ttl_seconds.value),
+        }),
+      });
+      const box = $("#strm-result");
+      box.classList.remove("hidden");
+      box.textContent = `Wrote ${res.written} .strm files (${res.skipped_offline_kept} offline preserved) → ${res.target_dir}`;
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#jf-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/jellyfin", {
+        method: "PUT",
+        body: JSON.stringify({ url: f.url.value, api_key: f.api_key.value, db_path: f.db_path.value || null }),
+      });
+      f.api_key.value = "";
+      toast(`Jellyfin status: ${res.status}`);
+      loadJellyfin();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  let mergeApply = false;
+  document.querySelectorAll("#merge-form button[type=submit]").forEach((b) => {
+    b.onclick = () => { mergeApply = b.dataset.apply === "true"; };
+  });
+  $("#merge-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (mergeApply && !confirm("Back up destination DB and apply offline merge? Make sure both Jellyfin instances are stopped.")) return;
+    const f = e.target;
+    try {
+      const res = await api("/api/jellyfin/merge", {
+        method: "POST",
+        body: JSON.stringify({
+          src_db: f.src_db.value,
+          dst_db: f.dst_db.value,
+          path_maps: f.path_map.value ? [f.path_map.value] : [],
+          apply: mergeApply,
+        }),
+      });
+      const out = $("#merge-output");
+      out.classList.remove("hidden");
+      out.textContent = JSON.stringify(res, null, 2);
+      toast(mergeApply ? "Merge applied with backup!" : "Dry-run preview ready");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#seerr-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/seerr", {
+        method: "PUT",
+        body: JSON.stringify({ url: f.url.value, api_key: f.api_key.value }),
+      });
+      f.api_key.value = "";
+      toast(`Seerr status: ${res.status}`);
+      loadSeerr();
+    } catch (err) { toast(err.message, true); }
+  };
+
+  $("#seerr-search-form").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const q = e.target.q.value;
+      const items = await api(`/api/seerr/search?q=${encodeURIComponent(q)}`);
+      const rows = items.map((it) => `<tr><td>${esc(it.title)} (${esc(it.year)})</td><td>${esc(it.media_type)}</td><td><button class="btn small-btn" data-req="${esc(it.media_type)}:${esc(it.tmdb_id)}" data-title="${esc(it.title)}">Request</button></td></tr>`).join("");
+      $("#seerr-results").innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="muted">No results.</td></tr>'}</tbody></table>`;
+      document.querySelectorAll("[data-req]").forEach((b) => {
+        b.onclick = async () => {
+          const [media_type, tmdb_id] = b.dataset.req.split(":");
+          await api("/api/seerr/requests", {
+            method: "POST",
+            body: JSON.stringify({ media_type, tmdb_id: Number(tmdb_id), title: b.dataset.title }),
+          });
+          toast(`Requested: ${b.dataset.title}`);
+          loadSeerr();
+        };
+      });
+    } catch (err) { toast(err.message, true); }
+  };
+
+  boot().catch((e) => toast(e.message, true));
+})();

@@ -1,0 +1,158 @@
+"""Safe .strm library materializer.
+
+Design invariant: NEVER delete .strm files for an offline/unreachable peer node,
+so Jellyfin doesn't wipe watch history during temporary disconnects.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import urlencode
+
+from jellymerge.db import Database
+from jellymerge.security import SecretBox, safe_resolve_under
+
+MEDIA_EXTS = {
+    ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".webm", ".wmv",
+    ".flac", ".mp3", ".m4a", ".opus", ".ogg", ".wav",
+}
+
+
+def index_local_share(db: Database, share_row) -> dict:
+    """Walk a local share path (if present) and upsert media items into catalog_items."""
+    import time
+    import uuid
+
+    local_path = share_row["local_path"]
+    if not local_path or not os.path.isdir(local_path):
+        return {"indexed": 0, "error": f"Share path not accessible: {local_path}"}
+
+    now = int(time.time())
+    seen_rel = set()
+    indexed = 0
+    vroot = share_row["virtual_root"].strip("/")
+    base = os.path.realpath(local_path)
+
+    for root, dirs, files in os.walk(base, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for fname in files:
+            if fname.startswith("."):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in MEDIA_EXTS:
+                continue
+            full = os.path.join(root, fname)
+            if os.path.islink(full):
+                # Skip symlinks escaping the share root
+                real_full = os.path.realpath(full)
+                if os.path.commonpath([base, real_full]) != base:
+                    continue
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            vpath = f"{vroot}/{rel}" if vroot else rel
+            seen_rel.add(rel)
+            existing = db.fetchone(
+                "SELECT id FROM catalog_items WHERE share_id=? AND rel_path=?",
+                (share_row["id"], rel),
+            )
+            if existing:
+                db.execute(
+                    """UPDATE catalog_items
+                       SET virtual_path=?, size_bytes=?, mtime=?, available=1, last_indexed_at=?
+                       WHERE id=?""",
+                    (vpath, st.st_size, int(st.st_mtime), now, existing["id"]),
+                )
+            else:
+                db.execute(
+                    """INSERT INTO catalog_items
+                       (id, share_id, node_id, virtual_path, rel_path, media_type, size_bytes, mtime, available, last_indexed_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+                    (str(uuid.uuid4()), share_row["id"], share_row["node_id"], vpath, rel,
+                     share_row["media_type"], st.st_size, int(st.st_mtime), now),
+                )
+            indexed += 1
+
+    # Mark locally disappeared files unavailable (never hard-delete automatically)
+    for row in db.fetchall("SELECT id, rel_path FROM catalog_items WHERE share_id=?", (share_row["id"],)):
+        if row["rel_path"] not in seen_rel:
+            db.execute("UPDATE catalog_items SET available=0 WHERE id=?", (row["id"],))
+
+    return {"indexed": indexed, "share": share_row["name"]}
+
+
+def materialize_strm_files(
+    db: Database,
+    secret_box: SecretBox,
+    public_base_url: str,
+    target_dir: Path,
+    share_id: str | None = None,
+    stream_mode: str = "auto",
+    token_ttl_seconds: int = 86400,
+    viewer_node_id: str | None = None,
+) -> dict:
+    """Write .strm files pointing to short-lived HMAC-signed stream URLs.
+
+    Never removes .strm files belonging to offline nodes.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if share_id:
+        items = db.fetchall(
+            """SELECT c.*, s.name AS share_name, s.hide_origin_default, n.url AS node_url, n.status AS node_status
+               FROM catalog_items c
+               JOIN shares s ON s.id = c.share_id
+               JOIN nodes n ON n.id = c.node_id
+               WHERE c.share_id=? AND s.enabled=1""",
+            (share_id,),
+        )
+    else:
+        items = db.fetchall(
+            """SELECT c.*, s.name AS share_name, s.hide_origin_default, n.url AS node_url, n.status AS node_status
+               FROM catalog_items c
+               JOIN shares s ON s.id = c.share_id
+               JOIN nodes n ON n.id = c.node_id
+               WHERE s.enabled=1 AND c.available=1"""
+        )
+
+    written = skipped_offline = 0
+    for it in items:
+        if it["node_status"] == "offline":
+            skipped_offline += 1
+            continue
+        # Respect origin hiding / relay mode
+        acl = db.fetchone(
+            "SELECT * FROM share_acls WHERE share_id=? AND node_id=?",
+            (it["share_id"], viewer_node_id or ""),
+        ) if viewer_node_id else None
+        if acl and not acl["can_read"]:
+            continue
+
+        use_relay = (
+            stream_mode == "relay"
+            or (acl and acl["stream_mode"] == "relay")
+            or (acl and not acl["can_see_origin"])
+            or bool(it["hide_origin_default"])
+        )
+        base_url = public_base_url.rstrip("/") if use_relay else it["node_url"].rstrip("/")
+        tok = secret_box.sign_stream_token(
+            share_id=it["share_id"],
+            rel_path=it["rel_path"],
+            ttl_seconds=token_ttl_seconds,
+            perm="r",
+            viewer_node_id=viewer_node_id,
+        )
+        stream_url = f"{base_url}/api/storage/stream?{urlencode({'token': tok})}"
+        stem = os.path.splitext(it["virtual_path"])[0] + ".strm"
+        dest = safe_resolve_under(target_dir, stem)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(stream_url + "\n", encoding="utf-8")
+        written += 1
+
+    return {
+        "written": written,
+        "skipped_offline_kept": skipped_offline,
+        "target_dir": str(target_dir),
+    }
