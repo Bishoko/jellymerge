@@ -49,6 +49,9 @@
 
   async function boot() {
     const status = await api("/api/auth/status");
+    const verLabel = status.build && status.build !== status.version ? `v${status.version} · ${status.build}` : `v${status.version || "0.1.0"}`;
+    const vc = $("#version-corner"); if (vc) vc.textContent = verLabel;
+    const vp = $("#version-pill"); if (vp) vp.textContent = verLabel;
     if (!status.authenticated) {
       $("#app-view").classList.add("hidden");
       $("#auth-view").classList.remove("hidden");

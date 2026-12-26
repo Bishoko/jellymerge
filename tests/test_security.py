@@ -50,6 +50,7 @@ def test_security_headers_and_setup_locks(tmp_path: Path):
     assert client.get("/static/styles.css").status_code == 200
     r = client.get("/api/health")
     assert r.status_code == 200
+    assert "version" in r.json() and "build" in r.json()
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"]

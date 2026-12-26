@@ -8,11 +8,13 @@ RUN pip install --no-cache-dir --prefix=/install .
 
 FROM python:3.12-slim AS runtime
 
+ARG JELLYMERGE_BUILD=local
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     JELLYMERGE_DATA_DIR=/data \
     JELLYMERGE_STRM_DIR=/strm \
-    JELLYMERGE_PORT=1816
+    JELLYMERGE_PORT=1816 \
+    JELLYMERGE_BUILD=${JELLYMERGE_BUILD}
 
 # Create unprivileged user (no root runtime, no Docker socket)
 RUN groupadd -g 10001 jellymerge && \

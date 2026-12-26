@@ -57,6 +57,11 @@ def auth_status(request: Request, db: Database = Depends(get_db)) -> dict:
             authenticated = True
             csrf = row["csrf_token"]
             user = {"id": row["id"], "username": row["username"], "role": row["role"]}
+    import os
+    from jellymerge import __version__
+    build = os.getenv("JELLYMERGE_BUILD", "local")
+    if build.startswith("edge-") and len(build) > 12:
+        build = build[:12]
     return {
         "initialized": has_admin,
         "authenticated": authenticated,
@@ -64,6 +69,8 @@ def auth_status(request: Request, db: Database = Depends(get_db)) -> dict:
         "csrf_token": csrf,
         "node_name": request.app.state.settings.node_name,
         "node_id": db.get_meta("local_node_id"),
+        "version": __version__,
+        "build": build,
     }
 
 

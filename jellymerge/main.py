@@ -109,7 +109,11 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": __version__, "node": cfg.node_name}
+        import os
+        build = os.getenv("JELLYMERGE_BUILD", "local")
+        if build.startswith("edge-") and len(build) > 12:
+            build = build[:12]
+        return {"status": "ok", "version": __version__, "build": build, "node": cfg.node_name}
 
     app.include_router(auth.router)
     app.include_router(swarm.router)
