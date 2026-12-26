@@ -130,13 +130,9 @@ def materialize_strm_files(
         if acl and not acl["can_read"]:
             continue
 
-        use_relay = (
-            stream_mode == "relay"
-            or (acl and acl["stream_mode"] == "relay")
-            or (acl and not acl["can_see_origin"])
-            or bool(it["hide_origin_default"])
-        )
-        base_url = public_base_url.rstrip("/") if use_relay else it["node_url"].rstrip("/")
+        # Always route .strm URLs through this node so tokens signed by our SecretBox
+        # validate locally; remote shares are transparently relayed over Ed25519 mTLS/signed HTTP.
+        base_url = public_base_url.rstrip("/")
         tok = secret_box.sign_stream_token(
             share_id=it["share_id"],
             rel_path=it["rel_path"],

@@ -112,3 +112,20 @@ def test_peer_catalog_export_and_acl_filtering(tmp_path: Path):
     res = apply_remote_catalog(db_b, "node-a-id", body)
     assert res == {"shares": 1, "items": 1}
     assert db_b.fetchone("SELECT name, local_path FROM shares WHERE id=?", (pub_s["id"],))["local_path"] is None
+
+    # Ed25519-signed peer HTTP Range stream works for pub share
+    sh = pk.sign_request("GET", "/api/peer/stream", b"", pid)
+    sr = client.get(
+        f"/api/peer/stream?share_id={pub_s['id']}&rel_path=public_film.mkv",
+        headers={**sh, "Range": "bytes=0-1"},
+    )
+    assert sr.status_code == 206
+    assert sr.content == b"pu"
+
+    # Denied for priv share (ACL can_read=False)
+    sh2 = pk.sign_request("GET", "/api/peer/stream", b"", pid)
+    assert client.get(f"/api/peer/stream?share_id={priv_s['id']}&rel_path=private_film.mkv", headers=sh2).status_code == 403
+
+    # Traversal rejected
+    sh3 = pk.sign_request("GET", "/api/peer/stream", b"", pid)
+    assert client.get(f"/api/peer/stream?share_id={pub_s['id']}&rel_path=../priv/private_film.mkv", headers=sh3).status_code == 400

@@ -217,7 +217,7 @@ async def stream_file(
         raise HTTPException(status_code=403, detail=str(exc))
 
     share = db.fetchone("SELECT * FROM shares WHERE id=? AND enabled=1", (claims["s"],))
-    if not share or not share["local_path"]:
+    if not share:
         raise HTTPException(status_code=404, detail="Share not available on this node")
 
     # Enforce viewer node ACL if token is bound to a node
@@ -225,6 +225,60 @@ async def stream_file(
         acl = effective_share_acl(db, share, claims["n"])
         if not acl["can_read"]:
             raise HTTPException(status_code=403, detail="Node lacks read permission for this share")
+
+    # Remote share: transparently proxy/relay HTTP Range request to origin peer with Ed25519 signature
+    if not share["local_path"]:
+        import httpx
+        from urllib.parse import urlencode
+        from jellymerge.security import NodeIdentity
+        from jellymerge.services.health import _signer_node_id
+
+        peer = db.fetchone("SELECT * FROM nodes WHERE id=? AND revoked=0", (share["node_id"],))
+        if not peer or peer["status"] == "offline":
+            raise HTTPException(status_code=502, detail="Origin peer node is offline")
+        identity: NodeIdentity = request.app.state.identity
+        peer_path = "/api/peer/stream"
+        query = urlencode({"share_id": share["id"], "rel_path": claims["p"]})
+        url = f"{peer['url'].rstrip('/')}{peer_path}?{query}"
+        my_id = _signer_node_id(db, peer["id"])
+        sig_headers = identity.sign_request(request.method, peer_path, b"", my_id)
+        if request.headers.get("range"):
+            sig_headers["Range"] = request.headers["range"]
+
+        client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0))
+        req = client.build_request(request.method, url, headers=sig_headers)
+        try:
+            upstream = await client.send(req, stream=True)
+        except Exception as exc:
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"Origin peer unreachable: {exc}")
+
+        if upstream.status_code >= 400:
+            body = await upstream.aread()
+            await upstream.aclose()
+            await client.aclose()
+            raise HTTPException(status_code=upstream.status_code, detail=body.decode("utf-8", "ignore")[:200])
+
+        fwd_headers = {}
+        for h in ("accept-ranges", "content-range", "content-length", "content-type"):
+            if h in upstream.headers:
+                fwd_headers[h] = upstream.headers[h]
+        fwd_headers["Cache-Control"] = "private, max-age=300"
+
+        if request.method == "HEAD":
+            await upstream.aclose()
+            await client.aclose()
+            return Response(status_code=upstream.status_code, headers=fwd_headers)
+
+        async def _proxy_iter():
+            try:
+                async for chunk in upstream.aiter_bytes(CHUNK_SIZE):
+                    yield chunk
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+
+        return StreamingResponse(_proxy_iter(), status_code=upstream.status_code, headers=fwd_headers)
 
     try:
         path = safe_resolve_under(share["local_path"], claims["p"], must_exist=True)

@@ -112,40 +112,53 @@ def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
             )
         synced_shares += 1
 
+    # Batch all item upserts inside one transaction for huge speed on 5k+ catalogs
     seen_item_ids = set()
     synced_items = 0
-    for it in items:
-        iid = it.get("id")
-        sid = it.get("share_id")
-        if not iid or not sid or sid not in seen_share_ids:
-            continue
-        seen_item_ids.add(iid)
-        rel_path = it.get("rel_path") or it.get("virtual_path") or iid
-        vpath = it.get("virtual_path") or rel_path
-        ex = db.fetchone("SELECT id FROM catalog_items WHERE share_id=? AND rel_path=?", (sid, rel_path))
-        if ex:
-            db.execute(
+    with db._lock:
+        existing_map = {
+            (r["share_id"], r["rel_path"]): r["id"]
+            for r in db._con.execute("SELECT id, share_id, rel_path FROM catalog_items WHERE node_id=?", (peer_id,))
+        }
+        to_update = []
+        to_insert = []
+        for it in items:
+            iid = it.get("id")
+            sid = it.get("share_id")
+            if not iid or not sid or sid not in seen_share_ids:
+                continue
+            rel_path = it.get("rel_path") or it.get("virtual_path") or iid
+            vpath = it.get("virtual_path") or rel_path
+            key = (sid, rel_path)
+            if key in existing_map:
+                ex_id = existing_map[key]
+                seen_item_ids.add(ex_id)
+                to_update.append((vpath, it.get("media_type") or "mixed", int(it.get("size_bytes") or 0),
+                                  int(it.get("mtime") or 0), int(bool(it.get("available", True))), now, ex_id))
+            else:
+                seen_item_ids.add(iid)
+                to_insert.append((iid, sid, peer_id, vpath, rel_path, it.get("media_type") or "mixed",
+                                  int(it.get("size_bytes") or 0), int(it.get("mtime") or 0),
+                                  int(bool(it.get("available", True))), now))
+            synced_items += 1
+        if to_update:
+            db._con.executemany(
                 """UPDATE catalog_items
                    SET virtual_path=?, media_type=?, size_bytes=?, mtime=?, available=?, last_indexed_at=?
                    WHERE id=?""",
-                (vpath, it.get("media_type") or "mixed", int(it.get("size_bytes") or 0),
-                 int(it.get("mtime") or 0), int(bool(it.get("available", True))), now, ex["id"]),
+                to_update,
             )
-        else:
-            db.execute(
+        if to_insert:
+            db._con.executemany(
                 """INSERT INTO catalog_items
                    (id, share_id, node_id, virtual_path, rel_path, media_type, size_bytes, mtime, available, last_indexed_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (iid, sid, peer_id, vpath, rel_path, it.get("media_type") or "mixed",
-                 int(it.get("size_bytes") or 0), int(it.get("mtime") or 0),
-                 int(bool(it.get("available", True))), now),
+                to_insert,
             )
-        synced_items += 1
-
-    # Mark disappeared items from this peer unavailable (never delete!)
-    for row in db.fetchall("SELECT id FROM catalog_items WHERE node_id=?", (peer_id,)):
-        if row["id"] not in seen_item_ids:
-            db.execute("UPDATE catalog_items SET available=0 WHERE id=?", (row["id"],))
+        stale_ids = [(r_id,) for r_id in existing_map.values() if r_id not in seen_item_ids]
+        if stale_ids:
+            db._con.executemany("UPDATE catalog_items SET available=0 WHERE id=?", stale_ids)
+        db._con.commit()
 
     return {"shares": synced_shares, "items": synced_items}
 

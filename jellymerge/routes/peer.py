@@ -176,3 +176,83 @@ def peer_catalog(peer: dict = Depends(verify_peer_signature), db: Database = Dep
 @router.post("/heartbeat")
 def peer_heartbeat(peer: dict = Depends(verify_peer_signature)) -> dict:
     return {"ok": True, "ts": int(time.time()), "peer_id": peer["id"]}
+
+
+@router.api_route("/stream", methods=["GET", "HEAD"])
+async def peer_stream_file(
+    request: Request,
+    share_id: str,
+    rel_path: str,
+    peer: dict = Depends(verify_peer_signature),
+    db: Database = Depends(get_db),
+):
+    """Ed25519-authenticated peer-to-peer HTTP Range (206) media stream endpoint."""
+    import mimetypes
+    import aiofiles
+    from fastapi import Query
+    from fastapi.responses import Response, StreamingResponse
+    from jellymerge.permissions import effective_share_acl
+    from jellymerge.security import safe_resolve_under
+    from jellymerge.routes.storage import CHUNK_SIZE, _parse_range
+
+    share = db.fetchone("SELECT * FROM shares WHERE id=? AND enabled=1", (share_id,))
+    if not share or not share["local_path"]:
+        raise HTTPException(status_code=404, detail="Share not available on this node")
+
+    acl = effective_share_acl(db, share, peer["id"])
+    if not acl["can_read"]:
+        raise HTTPException(status_code=403, detail="Peer lacks read permission for this share")
+
+    try:
+        path = safe_resolve_under(share["local_path"], rel_path, must_exist=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Not a file")
+
+    file_size = path.stat().st_size
+    ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    rng = _parse_range(request.headers.get("range"), file_size)
+
+    if rng is None:
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+            "Content-Type": ctype,
+        }
+        if request.method == "HEAD":
+            return Response(status_code=200, headers=headers)
+
+        async def _iter_full():
+            async with aiofiles.open(path, "rb") as f:
+                while chunk := await f.read(CHUNK_SIZE):
+                    yield chunk
+
+        return StreamingResponse(_iter_full(), status_code=200, headers=headers)
+
+    start, end = rng
+    length = end - start + 1
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Content-Length": str(length),
+        "Content-Type": ctype,
+    }
+    if request.method == "HEAD":
+        return Response(status_code=206, headers=headers)
+
+    async def _iter_range():
+        remaining = length
+        async with aiofiles.open(path, "rb") as f:
+            await f.seek(start)
+            while remaining > 0:
+                chunk = await f.read(min(CHUNK_SIZE, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(_iter_range(), status_code=206, headers=headers)
