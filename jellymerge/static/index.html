@@ -295,8 +295,8 @@
             <h3>Node &amp; Runtime Configuration</h3>
             <p class="muted small">Changes persist in the control-plane database across container restarts.</p>
             <form id="settings-form" class="stack">
-              <label>Node Name <input name="node_name" required /></label>
-              <label>Public / Tailscale URL <input name="public_url" required placeholder="http://100.x.y.z:1816" /></label>
+              <label>Node Name <input name="node_name" placeholder="current node name" /></label>
+              <label>Public / Tailscale URL <input name="public_url" placeholder="current public URL" /></label>
               <label>Session TTL (seconds) <input name="session_ttl_seconds" type="number" min="300" max="2592000" /></label>
               <label>Stream Token TTL (seconds) <input name="stream_token_ttl_seconds" type="number" min="60" max="604800" /></label>
               <label>Invite TTL (seconds) <input name="invite_ttl_seconds" type="number" min="60" max="86400" /></label>

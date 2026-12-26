@@ -389,13 +389,17 @@
       return;
     }
     const s = await api("/api/settings");
-    f.node_name.value = s.node_name || "";
-    f.public_url.value = s.public_url || "";
-    f.session_ttl_seconds.value = s.session_ttl_seconds;
-    f.stream_token_ttl_seconds.value = s.stream_token_ttl_seconds;
-    f.invite_ttl_seconds.value = s.invite_ttl_seconds;
-    f.health_interval_seconds.value = s.health_interval_seconds;
-    f.peer_clock_skew_seconds.value = s.peer_clock_skew_seconds;
+    const setField = (el, val) => {
+      el.value = val ?? "";
+      el.placeholder = String(val ?? "");
+    };
+    setField(f.node_name, s.node_name);
+    setField(f.public_url, s.public_url);
+    setField(f.session_ttl_seconds, s.session_ttl_seconds);
+    setField(f.stream_token_ttl_seconds, s.stream_token_ttl_seconds);
+    setField(f.invite_ttl_seconds, s.invite_ttl_seconds);
+    setField(f.health_interval_seconds, s.health_interval_seconds);
+    setField(f.peer_clock_skew_seconds, s.peer_clock_skew_seconds);
     f.cookie_secure.checked = !!s.cookie_secure;
     f.allow_private_peer_urls.checked = !!s.allow_private_peer_urls;
     const meta = $("#settings-meta");
@@ -604,22 +608,24 @@
   $("#settings-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
+    const strVal = (el) => el.value.trim() || el.placeholder;
+    const numVal = (el) => Number(el.value || el.placeholder);
     try {
       await api("/api/settings", {
         method: "PUT",
         body: JSON.stringify({
-          node_name: f.node_name.value,
-          public_url: f.public_url.value,
-          session_ttl_seconds: Number(f.session_ttl_seconds.value),
-          stream_token_ttl_seconds: Number(f.stream_token_ttl_seconds.value),
-          invite_ttl_seconds: Number(f.invite_ttl_seconds.value),
-          health_interval_seconds: Number(f.health_interval_seconds.value),
-          peer_clock_skew_seconds: Number(f.peer_clock_skew_seconds.value),
+          node_name: strVal(f.node_name),
+          public_url: strVal(f.public_url),
+          session_ttl_seconds: numVal(f.session_ttl_seconds),
+          stream_token_ttl_seconds: numVal(f.stream_token_ttl_seconds),
+          invite_ttl_seconds: numVal(f.invite_ttl_seconds),
+          health_interval_seconds: numVal(f.health_interval_seconds),
+          peer_clock_skew_seconds: numVal(f.peer_clock_skew_seconds),
           cookie_secure: f.cookie_secure.checked,
           allow_private_peer_urls: f.allow_private_peer_urls.checked,
         }),
       });
-      $("#sidebar-node").textContent = f.node_name.value;
+      $("#sidebar-node").textContent = strVal(f.node_name);
       toast("Settings saved");
       loadSettings();
     } catch (err) { toast(err.message, true); }
