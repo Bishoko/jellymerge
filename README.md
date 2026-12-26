@@ -51,11 +51,5 @@ pytest -v
 uvicorn jellymerge.main:create_app --factory --reload --port 1816
 ```
 
-## Contributors
-
-- **Pepituwu** — `superchipielabbe@gmail.com`
-- **Lenochxd** — `contact.lenoch@gmail.com`
-
-## License
-
-MIT — Copyright (c) 2026 Bishoko (Pepituwu & Lenochxd).
+## AI Disclosure
+We do read and understand the code, but unfortunately yes, this project was made using AI tools. (And we hate it).
