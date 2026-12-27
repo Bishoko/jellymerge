@@ -95,7 +95,8 @@ def build_item_map(
     dst_by_prov: dict[tuple, list[str]] = {}
     for r in dst.execute(
         "SELECT p.ItemId, b.Type, p.ProviderId, LOWER(p.ProviderValue) AS pv "
-        "FROM BaseItemProviders p JOIN BaseItems b ON b.Id = p.ItemId"
+        "FROM BaseItemProviders p JOIN BaseItems b ON b.Id = p.ItemId "
+        "WHERE p.ProviderId IN ('Imdb', 'Tmdb', 'Tvdb')"
     ):
         dst_by_prov.setdefault((r["Type"], r["ProviderId"], r["pv"]), []).append(r["ItemId"])
 
@@ -106,7 +107,10 @@ def build_item_map(
     }
 
     src_provs: dict[str, list[tuple[str, str]]] = {}
-    for r in src.execute("SELECT ItemId, ProviderId, LOWER(ProviderValue) AS pv FROM BaseItemProviders"):
+    for r in src.execute(
+        "SELECT ItemId, ProviderId, LOWER(ProviderValue) AS pv FROM BaseItemProviders "
+        "WHERE ProviderId IN ('Imdb', 'Tmdb', 'Tvdb')"
+    ):
         src_provs.setdefault(r["ItemId"], []).append((r["ProviderId"], r["pv"]))
 
     item_map: dict[str, str] = {}
