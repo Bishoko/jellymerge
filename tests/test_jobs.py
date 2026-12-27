@@ -128,3 +128,46 @@ def test_strm_auto_refresh_skips_fresh_and_rotates_stale(tmp_path: Path):
     assert res and res["written"] == 1
     assert strm_file.read_text() != old_url
     assert not list(cfg.strm_dir.rglob("*.tmp"))
+
+
+def test_auto_sync_cycle_detects_new_file_and_triggers_jellyfin(tmp_path: Path):
+    import asyncio
+    import httpx
+    from jellymerge.services.health import run_auto_sync_cycle
+
+    media = tmp_path / "movies"
+    media.mkdir()
+    cfg = Settings(data_dir=tmp_path / "data", strm_dir=tmp_path / "strm", node_name="hub", public_url="http://hub:1816")
+    app = create_app(cfg, enable_background_health=False)
+    client = TestClient(app)
+    csrf = client.post(
+        "/api/auth/setup",
+        json={"username": "admin", "password": "StrongPassword!123", "node_name": "hub"},
+    ).json()["csrf_token"]
+    client.post("/api/storage/shares", headers={"X-CSRF-Token": csrf},
+                json={"name": "movies", "local_path": str(media), "media_type": "movies"})
+    client.put("/api/jellyfin", headers={"X-CSRF-Token": csrf},
+               json={"url": "http://127.0.0.1:8096", "api_key": "tok-test"})
+
+    calls = []
+    orig_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url, *a, **kw):
+        calls.append(str(url))
+        return httpx.Response(204, request=httpx.Request("POST", str(url)))
+
+    httpx.AsyncClient.post = fake_post
+    try:
+        # Cycle with NO new files -> does NOT spam Jellyfin refresh
+        r1 = asyncio.run(run_auto_sync_cycle(app.state.db, cfg, identity=app.state.identity, secret_box=app.state.secret_box, jobs=app.state.jobs))
+        assert r1["local_added"] == 0 and r1["jf_refreshed"] is False
+        assert calls == []
+
+        # Drop a new movie -> cycle detects +1 and triggers POST /Library/Refresh
+        (media / "new_movie.mkv").write_bytes(b"new-movie")
+        r2 = asyncio.run(run_auto_sync_cycle(app.state.db, cfg, identity=app.state.identity, secret_box=app.state.secret_box, jobs=app.state.jobs))
+        assert r2["local_added"] == 1 and r2["jf_refreshed"] is True
+        assert any("/Library/Refresh" in u for u in calls)
+        assert app.state.db.get_meta("last_auto_sync_ts") is not None
+    finally:
+        httpx.AsyncClient.post = orig_post

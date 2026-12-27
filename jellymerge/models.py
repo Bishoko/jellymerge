@@ -133,6 +133,8 @@ class UpdateSettingsRequest(BaseModel):
     strm_token_ttl_seconds: int | None = Field(default=None, ge=3600, le=60 * 60 * 24 * 30)
     invite_ttl_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24)
     health_interval_seconds: int | None = Field(default=None, ge=10, le=600)
+    auto_sync_enabled: bool | None = None
+    auto_sync_interval_seconds: int | None = Field(default=None, ge=15, le=3600)
     peer_clock_skew_seconds: int | None = Field(default=None, ge=10, le=300)
 
 

@@ -31,6 +31,8 @@ class Settings:
     invite_ttl_seconds: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_INVITE_TTL", "900")))
     peer_clock_skew_seconds: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_PEER_CLOCK_SKEW", "60")))
     health_interval_seconds: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_HEALTH_INTERVAL", "30")))
+    auto_sync_enabled: bool = field(default_factory=lambda: _bool_env("JELLYMERGE_AUTO_SYNC", True))
+    auto_sync_interval_seconds: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_AUTO_SYNC_INTERVAL", "60")))
     login_rate_limit_max: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_LOGIN_RATE_MAX", "8")))
     login_rate_limit_window: int = field(default_factory=lambda: int(os.getenv("JELLYMERGE_LOGIN_RATE_WINDOW", "300")))
     allowed_origins: list[str] = field(

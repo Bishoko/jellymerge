@@ -316,7 +316,9 @@
               <label>.strm Token TTL (seconds) <input name="strm_token_ttl_seconds" type="number" min="3600" max="2592000" /></label>
               <label>Invite TTL (seconds) <input name="invite_ttl_seconds" type="number" min="60" max="86400" /></label>
               <label>Health Check Interval (seconds) <input name="health_interval_seconds" type="number" min="10" max="600" /></label>
+              <label>Auto-Sync Media Interval (seconds) <input name="auto_sync_interval_seconds" type="number" min="15" max="3600" /></label>
               <label>Peer Clock Skew Tolerance (seconds) <input name="peer_clock_skew_seconds" type="number" min="10" max="300" /></label>
+              <label class="checkbox"><input name="auto_sync_enabled" type="checkbox" /> Auto-sync new media &amp; trigger Jellyfin scan in background</label>
               <label class="checkbox"><input name="strm_auto_refresh_enabled" type="checkbox" /> Auto-rotate .strm signed tokens in background</label>
               <label class="checkbox"><input name="cookie_secure" type="checkbox" /> Require HTTPS Secure cookies</label>
               <label class="checkbox"><input name="allow_private_peer_urls" type="checkbox" /> Allow private / Tailscale peer URLs</label>

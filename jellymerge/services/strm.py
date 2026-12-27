@@ -54,6 +54,7 @@ def index_local_share(db: Database, share_row, progress_cb=None) -> dict:
 
     seen_rel = set()
     indexed = 0
+    added = 0
     for idx, (full, fname) in enumerate(candidates, 1):
         try:
             st = os.stat(full)
@@ -81,6 +82,7 @@ def index_local_share(db: Database, share_row, progress_cb=None) -> dict:
                 (str(uuid.uuid4()), share_row["id"], share_row["node_id"], vpath, rel,
                  share_row["media_type"], st.st_size, int(st.st_mtime), now),
             )
+            added += 1
         indexed += 1
         if progress_cb and (idx % 25 == 0 or idx == total):
             progress_cb(idx, max(1, total), f"Indexing {fname[:60]}")
@@ -90,7 +92,7 @@ def index_local_share(db: Database, share_row, progress_cb=None) -> dict:
         if row["rel_path"] not in seen_rel:
             db.execute("UPDATE catalog_items SET available=0 WHERE id=?", (row["id"],))
 
-    return {"indexed": indexed, "share": share_row["name"]}
+    return {"indexed": indexed, "added": added, "share": share_row["name"]}
 
 
 def _safe_strm_relpath(virtual_path: str, max_name_bytes: int = 220) -> str:

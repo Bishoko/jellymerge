@@ -533,14 +533,17 @@
     setField(f.strm_token_ttl_seconds, s.strm_token_ttl_seconds);
     setField(f.invite_ttl_seconds, s.invite_ttl_seconds);
     setField(f.health_interval_seconds, s.health_interval_seconds);
+    setField(f.auto_sync_interval_seconds, s.auto_sync_interval_seconds);
     setField(f.peer_clock_skew_seconds, s.peer_clock_skew_seconds);
+    f.auto_sync_enabled.checked = !!s.auto_sync_enabled;
     f.strm_auto_refresh_enabled.checked = !!s.strm_auto_refresh_enabled;
     f.cookie_secure.checked = !!s.cookie_secure;
     f.allow_private_peer_urls.checked = !!s.allow_private_peer_urls;
     const meta = $("#settings-meta");
     meta.classList.remove("hidden");
     const lastStrm = s.last_strm_refresh_ts ? fmtTime(s.last_strm_refresh_ts) : "never";
-    meta.textContent = `Node ID: ${s.node_id} · Port: ${s.port} · Last .strm refresh: ${lastStrm} · TLS: ${s.tls_enabled ? (s.mtls_enabled ? "mTLS" : "on") : "off (reverse proxy/overlay)"}`;
+    const lastSync = s.last_auto_sync_ts ? `${fmtTime(s.last_auto_sync_ts)} (${s.last_auto_sync_summary || "ok"})` : "pending";
+    meta.textContent = `Node ID: ${s.node_id} · Last auto-sync: ${lastSync} · Last .strm refresh: ${lastStrm} · TLS: ${s.tls_enabled ? (s.mtls_enabled ? "mTLS" : "on") : "off (reverse proxy/overlay)"}`;
   }
 
   // -------------------------------------------------------------------------
@@ -803,7 +806,9 @@
           strm_token_ttl_seconds: numVal(f.strm_token_ttl_seconds),
           invite_ttl_seconds: numVal(f.invite_ttl_seconds),
           health_interval_seconds: numVal(f.health_interval_seconds),
+          auto_sync_interval_seconds: numVal(f.auto_sync_interval_seconds),
           peer_clock_skew_seconds: numVal(f.peer_clock_skew_seconds),
+          auto_sync_enabled: f.auto_sync_enabled.checked,
           strm_auto_refresh_enabled: f.strm_auto_refresh_enabled.checked,
           cookie_secure: f.cookie_secure.checked,
           allow_private_peer_urls: f.allow_private_peer_urls.checked,

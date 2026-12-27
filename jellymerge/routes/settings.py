@@ -33,6 +33,8 @@ EDITABLE_KEYS = (
     "strm_token_ttl_seconds",
     "invite_ttl_seconds",
     "health_interval_seconds",
+    "auto_sync_enabled",
+    "auto_sync_interval_seconds",
     "peer_clock_skew_seconds",
 )
 
@@ -66,6 +68,10 @@ def _serialize_settings(db: Database, settings: Settings) -> dict:
         "last_strm_refresh_ts": int(db.get_meta("last_strm_refresh_ts") or "0") or None,
         "invite_ttl_seconds": settings.invite_ttl_seconds,
         "health_interval_seconds": settings.health_interval_seconds,
+        "auto_sync_enabled": settings.auto_sync_enabled,
+        "auto_sync_interval_seconds": settings.auto_sync_interval_seconds,
+        "last_auto_sync_ts": int(db.get_meta("last_auto_sync_ts") or "0") or None,
+        "last_auto_sync_summary": db.get_meta("last_auto_sync_summary") or None,
         "peer_clock_skew_seconds": settings.peer_clock_skew_seconds,
         "strm_dir": str(settings.strm_dir),
         "data_dir": str(settings.data_dir),

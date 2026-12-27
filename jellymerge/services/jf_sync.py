@@ -9,6 +9,16 @@ from __future__ import annotations
 import httpx
 
 
+async def jf_trigger_library_refresh(url: str, api_key: str) -> bool:
+    """Trigger Jellyfin to scan libraries for newly added .strm/media files."""
+    base = url.rstrip("/")
+    headers = {"Authorization": f'MediaBrowser Token="{api_key}"'}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.post(f"{base}/Library/Refresh", headers=headers)
+        r.raise_for_status()
+        return True
+
+
 async def jf_health(url: str, api_key: str) -> dict:
     base = url.rstrip("/")
     async with httpx.AsyncClient(timeout=5.0) as client:

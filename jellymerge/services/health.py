@@ -241,6 +241,63 @@ def _reindex_all_local_shares(db: Database) -> dict:
     return out
 
 
+async def run_auto_sync_cycle(
+    db: Database,
+    settings: Settings,
+    identity: NodeIdentity | None = None,
+    secret_box=None,
+    jobs=None,
+    statuses: list | None = None,
+    peers: list | None = None,
+) -> dict:
+    """One full automated cycle: local re-index -> peer pull -> new .strm -> Jellyfin scan."""
+    local_res = await asyncio.to_thread(_reindex_all_local_shares, db)
+    local_added = sum(int(v.get("added", 0)) for v in local_res.values() if isinstance(v, dict))
+
+    peer_new = 0
+    strm_added = 0
+    if identity is not None:
+        all_peers = peers if peers is not None else db.fetchall("SELECT * FROM nodes WHERE is_local=0 AND revoked=0")
+        if statuses is not None:
+            online_peers = [p for p, st in zip(all_peers, statuses) if st == "online"]
+        else:
+            online_peers = [p for p in all_peers if p["status"] == "online"]
+        if online_peers:
+            results = await asyncio.gather(
+                *(
+                    sync_peer_catalog_once(
+                        db, identity, p, secret_box=secret_box, settings=settings
+                    )
+                    for p in online_peers
+                ),
+                return_exceptions=True,
+            )
+            for r in results:
+                if isinstance(r, dict):
+                    peer_new += int(r.get("new_items", 0))
+                    strm_added += int(r.get("strm_added", 0))
+
+    jf_refreshed = False
+    if (local_added > 0 or strm_added > 0) and secret_box is not None:
+        jf = db.fetchone("SELECT * FROM integrations WHERE kind='jellyfin' AND enabled=1")
+        if jf:
+            from jellymerge.services.jf_sync import jf_trigger_library_refresh
+            try:
+                api_key = secret_box.decrypt(jf["api_key_enc"])
+                jf_refreshed = await jf_trigger_library_refresh(jf["url"], api_key)
+            except Exception as exc:
+                log.warning("Auto Jellyfin refresh failed: %s", exc)
+
+    now = int(time.time())
+    summary = f"local +{local_added}, peers +{peer_new}, .strm +{strm_added}" + (", JF refreshed" if jf_refreshed else "")
+    db.set_meta("last_auto_sync_ts", str(now))
+    db.set_meta("last_auto_sync_summary", summary)
+    if jobs is not None and (local_added > 0 or peer_new > 0 or strm_added > 0):
+        j = jobs.create("sync_peers", "Auto-sync detected new media", total=1, message=summary)
+        jobs.finish(j.id, {"local_added": local_added, "peer_new": peer_new, "strm_added": strm_added, "jf_refreshed": jf_refreshed}, summary)
+    return {"local_added": local_added, "peer_new": peer_new, "strm_added": strm_added, "jf_refreshed": jf_refreshed, "summary": summary}
+
+
 async def health_loop(
     db: Database,
     settings: Settings,
@@ -250,29 +307,24 @@ async def health_loop(
     jobs=None,
 ) -> None:
     tick = 0
+    last_sync_mono = 0.0
     while not stop_event.is_set():
-        # Periodically re-index local shares (~every 5 min) so newly added media is picked up automatically
-        if tick % 10 == 0:
-            try:
-                await asyncio.to_thread(_reindex_all_local_shares, db)
-            except Exception as exc:
-                log.warning("Auto local share index failed: %s", exc)
         peers = db.fetchall("SELECT * FROM nodes WHERE is_local=0 AND revoked=0")
+        statuses = None
         if peers:
             statuses = await asyncio.gather(*(check_peer_once(db, p) for p in peers), return_exceptions=True)
-            # Pull remote catalogs every 2 ticks (~60s) from online peers
-            if identity is not None and tick % 2 == 0:
-                online_peers = [p for p, st in zip(peers, statuses) if st == "online"]
-                if online_peers:
-                    await asyncio.gather(
-                        *(
-                            sync_peer_catalog_once(
-                                db, identity, p, secret_box=secret_box, settings=settings
-                            )
-                            for p in online_peers
-                        ),
-                        return_exceptions=True,
-                    )
+
+        mono_now = time.monotonic()
+        if settings.auto_sync_enabled and (mono_now - last_sync_mono) >= max(15, settings.auto_sync_interval_seconds):
+            try:
+                await run_auto_sync_cycle(
+                    db, settings, identity=identity, secret_box=secret_box, jobs=jobs,
+                    statuses=statuses, peers=peers,
+                )
+            except Exception as exc:
+                log.warning("Auto-sync cycle failed: %s", exc)
+            last_sync_mono = mono_now
+
         # Rotate .strm HMAC tokens automatically well before they expire
         if secret_box is not None and tick % 10 == 0:
             from jellymerge.services.strm import maybe_auto_refresh_strm
@@ -295,6 +347,7 @@ async def health_loop(
         db.execute("UPDATE nodes SET status='online', last_seen=?, updated_at=? WHERE is_local=1 AND revoked=0", (now, now))
         db.purge_expired_sessions()
         try:
-            await asyncio.wait_for(stop_event.wait(), timeout=max(5, settings.health_interval_seconds))
+            wait_s = max(5, min(settings.health_interval_seconds, settings.auto_sync_interval_seconds if settings.auto_sync_enabled else settings.health_interval_seconds))
+            await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
         except asyncio.TimeoutError:
             continue
