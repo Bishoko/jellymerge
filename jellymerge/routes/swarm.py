@@ -302,8 +302,11 @@ async def sync_all_peer_catalogs(
     results = {}
     try:
         for idx, p in enumerate(peers, 1):
-            jobs.update(job.id, current=idx - 1, total=max(1, len(peers)), message=f"Pulling catalog from {p['name']}...")
-            results[p["name"] + f" ({p['id'][:6]})"] = await sync_peer_catalog_once(db, identity, p)
+            jobs.update(job.id, current=idx - 1, total=max(1, len(peers)), message=f"Re-indexing & pulling from {p['name']}...")
+            results[p["name"] + f" ({p['id'][:6]})"] = await sync_peer_catalog_once(
+                db, identity, p, request_remote_reindex=True,
+                secret_box=request.app.state.secret_box, settings=request.app.state.settings,
+            )
             jobs.update(job.id, current=idx, total=max(1, len(peers)), message=f"Synced {p['name']}")
         total_items = sum(v.get("items", 0) for v in results.values() if isinstance(v, dict))
         jobs.finish(job.id, results, f"Synced {total_items} items across {len(peers)} peer(s)")

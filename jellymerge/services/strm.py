@@ -199,6 +199,45 @@ def materialize_strm_files(
     }
 
 
+def materialize_new_strm_items(
+    db: Database,
+    secret_box: SecretBox,
+    public_base_url: str,
+    target_dir: Path,
+    item_ids: list[str],
+    token_ttl_seconds: int = 604800,
+) -> int:
+    """Write .strm files only for newly discovered non-download items (fast incremental sync)."""
+    if not item_ids:
+        return 0
+    target_dir.mkdir(parents=True, exist_ok=True)
+    placeholders = ",".join("?" for _ in item_ids)
+    items = db.fetchall(
+        f"""SELECT c.*, s.media_type AS share_media_type
+            FROM catalog_items c JOIN shares s ON s.id=c.share_id
+            WHERE c.id IN ({placeholders}) AND s.enabled=1 AND c.available=1 AND s.media_type != 'downloads'""",
+        tuple(item_ids),
+    )
+    written = 0
+    base_url = public_base_url.rstrip("/")
+    for it in items:
+        tok = secret_box.sign_stream_token(
+            share_id=it["share_id"], rel_path=it["rel_path"], ttl_seconds=token_ttl_seconds, perm="r",
+        )
+        stream_url = f"{base_url}/api/storage/stream?{urlencode({'token': tok})}"
+        stem = _safe_strm_relpath(it["virtual_path"])
+        try:
+            dest = safe_resolve_under(target_dir, stem)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.parent / (dest.name + ".tmp")
+            tmp.write_text(stream_url + "\n", encoding="utf-8")
+            os.replace(tmp, dest)
+            written += 1
+        except (OSError, ValueError):
+            continue
+    return written
+
+
 def maybe_auto_refresh_strm(
     db: Database,
     secret_box: SecretBox,

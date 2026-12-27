@@ -113,8 +113,11 @@ async def reindex_share(
         job = jobs.create("sync_peers", f"Syncing remote share '{row['name']}'", total=1, message=f"Contacting {peer['name']}...")
         try:
             identity: NodeIdentity = request.app.state.identity
-            res = await sync_peer_catalog_once(db, identity, peer)
-            jobs.finish(job.id, res, f"Synced {res.get('items', 0)} items from {peer['name']}")
+            res = await sync_peer_catalog_once(
+                db, identity, peer, request_remote_reindex=True,
+                secret_box=request.app.state.secret_box, settings=request.app.state.settings,
+            )
+            jobs.finish(job.id, res, f"Synced {res.get('items', 0)} items from {peer['name']} (+{res.get('strm_added', 0)} new .strm)")
             return {**res, "job_id": job.id, "indexed": res.get("items", 0)}
         except Exception as exc:
             jobs.fail(job.id, str(exc))

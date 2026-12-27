@@ -178,6 +178,29 @@ def peer_heartbeat(peer: dict = Depends(verify_peer_signature)) -> dict:
     return {"ok": True, "ts": int(time.time()), "peer_id": peer["id"]}
 
 
+@router.post("/reindex")
+def peer_reindex(
+    request: Request,
+    peer: dict = Depends(verify_peer_signature),
+    db: Database = Depends(get_db),
+) -> dict:
+    """Allow an authorized peer to request a re-index of readable local shares."""
+    from jellymerge.permissions import effective_share_acl
+    from jellymerge.services.strm import index_local_share
+
+    local_shares = db.fetchall(
+        """SELECT s.* FROM shares s JOIN nodes n ON n.id=s.node_id
+           WHERE s.enabled=1 AND n.is_local=1"""
+    )
+    results = {}
+    for s in local_shares:
+        acl = effective_share_acl(db, s, peer["id"])
+        if not acl["can_read"]:
+            continue
+        results[s["name"]] = index_local_share(db, s)
+    return {"ok": True, "shares": results}
+
+
 @router.api_route("/stream", methods=["GET", "HEAD"])
 async def peer_stream_file(
     request: Request,

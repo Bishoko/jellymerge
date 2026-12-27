@@ -132,6 +132,8 @@ def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
             )
         synced_shares += 1
 
+    # Track brand-new items so we can materialize .strm files for them immediately
+    new_item_ids: list[str] = []
     # Batch all item upserts inside one transaction for huge speed on 5k+ catalogs
     seen_item_ids = set()
     synced_items = 0
@@ -157,6 +159,7 @@ def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
                                   int(it.get("mtime") or 0), int(bool(it.get("available", True))), now, ex_id))
             else:
                 seen_item_ids.add(iid)
+                new_item_ids.append(iid)
                 to_insert.append((iid, sid, peer_id, vpath, rel_path, it.get("media_type") or "mixed",
                                   int(it.get("size_bytes") or 0), int(it.get("mtime") or 0),
                                   int(bool(it.get("available", True))), now))
@@ -183,23 +186,59 @@ def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
     if synced_shares > 0:
         db.execute("UPDATE nodes SET status='online', last_seen=?, last_error=NULL WHERE id=?", (now, peer_id))
 
-    return {"shares": synced_shares, "items": synced_items}
+    return {"shares": synced_shares, "items": synced_items, "new_items": len(new_item_ids), "new_item_ids": new_item_ids}
 
 
-async def sync_peer_catalog_once(db: Database, identity: NodeIdentity, node_row, timeout_s: float = 15.0) -> dict:
-    path = "/api/peer/catalog"
-    url = node_row["url"].rstrip("/") + path
+async def sync_peer_catalog_once(
+    db: Database,
+    identity: NodeIdentity,
+    node_row,
+    timeout_s: float = 15.0,
+    request_remote_reindex: bool = False,
+    secret_box=None,
+    settings: Settings | None = None,
+) -> dict:
     my_id = _signer_node_id(db, node_row["id"])
-    headers = identity.sign_request("GET", path, b"", my_id)
     try:
         async with httpx.AsyncClient(timeout=timeout_s, verify=True) as client:
-            resp = await client.get(url, headers=headers)
+            # Optionally ask the origin peer to re-index its local shares first (best-effort)
+            if request_remote_reindex:
+                rpath = "/api/peer/reindex"
+                rhdrs = identity.sign_request("POST", rpath, b"", my_id)
+                try:
+                    await client.post(node_row["url"].rstrip("/") + rpath, headers=rhdrs, timeout=30.0)
+                except Exception:
+                    pass
+            path = "/api/peer/catalog"
+            headers = identity.sign_request("GET", path, b"", my_id)
+            resp = await client.get(node_row["url"].rstrip("/") + path, headers=headers)
         if resp.status_code != 200:
             return {"status": "error", "error": f"HTTP {resp.status_code}: {resp.text[:160]}"}
         res = apply_remote_catalog(db, node_row["id"], resp.json())
+        # Immediately generate .strm files for newly discovered items if .strm library is active
+        if res.get("new_item_ids") and secret_box is not None and settings is not None:
+            if db.get_meta("last_strm_refresh_ts"):
+                from jellymerge.services.strm import materialize_new_strm_items
+                written = materialize_new_strm_items(
+                    db, secret_box, settings.public_url, settings.strm_dir,
+                    res["new_item_ids"], token_ttl_seconds=settings.strm_token_ttl_seconds,
+                )
+                res["strm_added"] = written
+        res.pop("new_item_ids", None)
         return {"status": "ok", **res}
     except Exception as exc:
         return {"status": "offline", "error": str(exc)[:200]}
+
+
+def _reindex_all_local_shares(db: Database) -> dict:
+    from jellymerge.services.strm import index_local_share
+    shares = db.fetchall(
+        "SELECT s.* FROM shares s JOIN nodes n ON n.id=s.node_id WHERE s.enabled=1 AND n.is_local=1"
+    )
+    out = {}
+    for s in shares:
+        out[s["name"]] = index_local_share(db, s)
+    return out
 
 
 async def health_loop(
@@ -212,6 +251,12 @@ async def health_loop(
 ) -> None:
     tick = 0
     while not stop_event.is_set():
+        # Periodically re-index local shares (~every 5 min) so newly added media is picked up automatically
+        if tick % 10 == 0:
+            try:
+                await asyncio.to_thread(_reindex_all_local_shares, db)
+            except Exception as exc:
+                log.warning("Auto local share index failed: %s", exc)
         peers = db.fetchall("SELECT * FROM nodes WHERE is_local=0 AND revoked=0")
         if peers:
             statuses = await asyncio.gather(*(check_peer_once(db, p) for p in peers), return_exceptions=True)
@@ -220,7 +265,12 @@ async def health_loop(
                 online_peers = [p for p, st in zip(peers, statuses) if st == "online"]
                 if online_peers:
                     await asyncio.gather(
-                        *(sync_peer_catalog_once(db, identity, p) for p in online_peers),
+                        *(
+                            sync_peer_catalog_once(
+                                db, identity, p, secret_box=secret_box, settings=settings
+                            )
+                            for p in online_peers
+                        ),
                         return_exceptions=True,
                     )
         # Rotate .strm HMAC tokens automatically well before they expire

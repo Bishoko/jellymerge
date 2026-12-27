@@ -110,8 +110,13 @@ def test_peer_catalog_export_and_acl_filtering(tmp_path: Path):
         (now, now),
     )
     res = apply_remote_catalog(db_b, "node-a-id", body)
-    assert res == {"shares": 1, "items": 1}
+    assert res["shares"] == 1 and res["items"] == 1 and res["new_items"] == 1
     assert db_b.fetchone("SELECT name, local_path FROM shares WHERE id=?", (pub_s["id"],))["local_path"] is None
+
+    # Ed25519-signed POST /api/peer/reindex works; unsigned fails 401
+    rh = pk.sign_request("POST", "/api/peer/reindex", b"", pid)
+    assert client.post("/api/peer/reindex", headers=rh).status_code == 200
+    assert client.post("/api/peer/reindex").status_code == 401
 
     # Ed25519-signed peer HTTP Range stream works for pub share
     sh = pk.sign_request("GET", "/api/peer/stream", b"", pid)
