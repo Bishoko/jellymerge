@@ -110,3 +110,17 @@ def test_strm_long_anime_filename_truncated_safely(tmp_path: Path):
     # Deterministic and collision-resistant
     assert safe == _safe_strm_relpath(long_name)
     assert safe != _safe_strm_relpath(long_name.replace("1080p", "2160p"))
+
+
+def test_downloads_share_is_unmerged_and_excluded_from_strm(tmp_path: Path):
+    client, app, csrf, media = _setup(tmp_path)
+    sr = client.post(
+        "/api/storage/shares",
+        headers={"X-CSRF-Token": csrf},
+        json={"name": "torrents", "local_path": str(media), "media_type": "downloads"},
+    )
+    assert sr.status_code == 200, sr.text
+    assert sr.json()["virtual_root"] == "downloads/hub"
+    # Excluded from automatic .strm generation so Jellyfin doesn't scan raw torrents
+    st = client.post("/api/sync/strm", headers={"X-CSRF-Token": csrf}, json={}).json()
+    assert st["written"] == 0

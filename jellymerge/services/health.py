@@ -32,10 +32,23 @@ async def check_peer_once(db: Database, node_row, timeout_s: float = 5.0) -> str
         async with httpx.AsyncClient(timeout=timeout_s, verify=True) as client:
             resp = await client.get(url)
         if resp.status_code == 200:
-            db.execute(
-                "UPDATE nodes SET status='online', last_seen=?, last_error=NULL, updated_at=? WHERE id=?",
-                (now, now, node_row["id"]),
-            )
+            remote_name = None
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("node"):
+                    remote_name = str(body["node"]).strip()[:80]
+            except Exception:
+                remote_name = None
+            if remote_name and remote_name != node_row["name"]:
+                db.execute(
+                    "UPDATE nodes SET name=?, status='online', last_seen=?, last_error=NULL, updated_at=? WHERE id=?",
+                    (remote_name, now, now, node_row["id"]),
+                )
+            else:
+                db.execute(
+                    "UPDATE nodes SET status='online', last_seen=?, last_error=NULL, updated_at=? WHERE id=?",
+                    (now, now, node_row["id"]),
+                )
             # Recover catalog availability immediately when a peer comes back online
             if was_offline:
                 db.execute(

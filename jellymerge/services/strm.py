@@ -142,7 +142,7 @@ def materialize_strm_files(
                FROM catalog_items c
                JOIN shares s ON s.id = c.share_id
                JOIN nodes n ON n.id = c.node_id
-               WHERE s.enabled=1 AND c.available=1"""
+               WHERE s.enabled=1 AND c.available=1 AND s.media_type != 'downloads'"""
         )
 
     written = skipped_offline = failed = 0

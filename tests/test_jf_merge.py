@@ -105,3 +105,22 @@ def test_merge_aborts_on_migration_mismatch(tmp_path: Path):
     _init_db(dst_db, "20260524120336_AddUniqueNormalizedUsernameIndex").close()
     with pytest.raises(ValueError, match="mismatch"):
         merge_jellyfin_dbs(str(src_db), str(dst_db), apply=False)
+
+
+def test_merge_users_ignores_accents_and_supports_user_map(tmp_path: Path):
+    src_db = tmp_path / "src_acc.db"
+    dst_db = tmp_path / "dst_acc.db"
+    s = _init_db(src_db)
+    s.execute("INSERT INTO Users VALUES ('U-ACC', 1, 'pépito', 'PÉPITO', 'h1')")
+    s.execute("INSERT INTO Users VALUES ('U-NICK', 2, 'old_nick', 'OLD_NICK', 'h2')")
+    s.commit(); s.close()
+    d = _init_db(dst_db)
+    d.execute("INSERT INTO Users VALUES ('U-PEP', 1, 'pepito', 'PEPITO', 'h-pep')")
+    d.execute("INSERT INTO Users VALUES ('U-NEW', 2, 'new_nick', 'NEW_NICK', 'h-new')")
+    d.commit(); d.close()
+
+    rep = merge_jellyfin_dbs(
+        str(src_db), str(dst_db), user_map={"old_nick": "new_nick"}, ignore_accents=True, apply=False
+    )
+    assert rep["users"]["new"] == []
+    assert sorted(rep["users"]["matched_existing"]) == ["old_nick", "pépito"]

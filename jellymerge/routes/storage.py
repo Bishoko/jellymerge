@@ -61,10 +61,15 @@ def create_share(
     if not os.path.isdir(payload.local_path):
         raise HTTPException(status_code=400, detail="local_path does not exist or is not a directory")
 
-    local_node = db.fetchone("SELECT id FROM nodes WHERE is_local=1")
+    local_node = db.fetchone("SELECT id, name FROM nodes WHERE is_local=1")
     sid = str(uuid.uuid4())
     now = int(time.time())
-    vroot = (payload.virtual_root or name).strip("/")
+    # Keep `downloads` shares unmerged / namespaced per node (for co-seeding without conflicts)
+    if payload.media_type == "downloads":
+        safe_owner = "".join(c if c.isalnum() or c in "-_" else "-" for c in local_node["name"].lower()).strip("-") or local_node["id"][:8]
+        vroot = (payload.virtual_root or f"downloads/{safe_owner}").strip("/")
+    else:
+        vroot = (payload.virtual_root or name).strip("/")
     db.execute(
         """INSERT INTO shares
            (id, node_id, name, virtual_root, media_type, local_path, read_only_default,
@@ -74,10 +79,17 @@ def create_share(
          int(payload.read_only_default), int(payload.hide_origin_default), payload.quota_bytes, now, now),
     )
     share_row = db.fetchone("SELECT * FROM shares WHERE id=?", (sid,))
-    idx_res = index_local_share(db, share_row)
+    jobs = request.app.state.jobs
+    job = jobs.create("index", f"Indexing '{name}'", total=1, message="Scanning folders...")
+    try:
+        idx_res = index_local_share(db, share_row, progress_cb=jobs.progress_cb(job.id))
+        jobs.finish(job.id, idx_res, f"Indexed {idx_res.get('indexed', 0)} items")
+    except Exception as exc:
+        jobs.fail(job.id, str(exc))
+        raise
     log_event(db, "user", sess["user_id"], "share.create", sid, request.client.host if request.client else None, True,
               {"name": name, "media_type": payload.media_type, "indexed": idx_res.get("indexed", 0)})
-    return {"id": sid, "name": name, "virtual_root": vroot, "index": idx_res}
+    return {"id": sid, "name": name, "virtual_root": vroot, "index": idx_res, "job_id": job.id}
 
 
 @router.post("/api/storage/shares/{share_id}/index")

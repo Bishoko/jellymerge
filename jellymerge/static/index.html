@@ -23,7 +23,10 @@
         <p class="muted small">Create the owner admin account for this node. This wizard locks permanently once completed.</p>
         <form id="setup-form" class="stack">
           <label>Node Name <input name="node_name" required value="my-jellymerge-node" /></label>
-          <label>Public / Tailscale URL <input name="public_url" placeholder="http://100.x.y.z:1816" /></label>
+          <label>Public / Tailscale URL
+            <input name="public_url" placeholder="http://my-node.tailnet.ts.net:1816" />
+            <span class="muted tiny">Prefer your stable Tailscale MagicDNS URL over a raw IP (since IPs can be dynamic). Note: Docker containers without Tailscale DNS (<code>100.100.100.100</code>) may need the Tailscale IP instead.</span>
+          </label>
           <label>Admin Username <input name="username" required minlength="3" autocomplete="username" /></label>
           <label>Admin Password (min 10 chars) <input name="password" type="password" required minlength="10" autocomplete="new-password" /></label>
           <button type="submit" class="btn primary">Initialize Node</button>
@@ -183,6 +186,7 @@
                   <option value="series">series</option>
                   <option value="music">music</option>
                   <option value="books">books</option>
+                  <option value="downloads">downloads (unmerged / co-seeding)</option>
                   <option value="mixed">mixed</option>
                 </select>
               </label>
@@ -248,6 +252,10 @@
               <label>Source DB (read-only) <input name="src_db" required placeholder="/backups/nodeA/jellyfin.db" /></label>
               <label>Destination DB <input name="dst_db" required placeholder="/backups/nodeB/jellyfin.db" /></label>
               <label>Path Map (OLD=NEW) <input name="path_map" placeholder="/media/=/Users/j/NasFilms/" /></label>
+              <label>Merge User Pairs (one per line: <code>source=target</code>)
+                <textarea name="user_map" rows="3" placeholder="pépito=pepito&#10;old_nick=new_nick"></textarea>
+              </label>
+              <label class="checkbox"><input name="ignore_accents" type="checkbox" checked /> Match usernames ignoring accents &amp; case (e.g. <code>pépito</code> = <code>pepito</code>)</label>
               <div class="btn-row">
                 <button type="submit" data-apply="false" class="btn">Dry-Run Preview</button>
                 <button type="submit" data-apply="true" class="btn danger">Backup &amp; Apply Merge</button>

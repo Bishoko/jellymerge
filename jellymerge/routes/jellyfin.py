@@ -105,6 +105,7 @@ def run_offline_merge(
             dst_avatars=payload.dst_avatars,
             path_maps=pmaps,
             user_map=payload.user_map,
+            ignore_accents=payload.ignore_accents,
             apply=payload.apply,
         )
     except ValueError as exc:

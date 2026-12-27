@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS shares (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     name TEXT NOT NULL UNIQUE,
     virtual_root TEXT NOT NULL,
-    media_type TEXT NOT NULL DEFAULT 'mixed' CHECK (media_type IN ('movies', 'series', 'music', 'books', 'mixed')),
+    media_type TEXT NOT NULL DEFAULT 'mixed' CHECK (media_type IN ('movies', 'series', 'music', 'books', 'downloads', 'mixed')),
     local_path TEXT,
     read_only_default INTEGER NOT NULL DEFAULT 1,
     hide_origin_default INTEGER NOT NULL DEFAULT 1,
@@ -190,6 +190,40 @@ class Database:
         self._con.row_factory = sqlite3.Row
         self._con.executescript(SCHEMA)
         self._con.commit()
+        self._migrate_shares_downloads()
+
+    def _migrate_shares_downloads(self) -> None:
+        """Upgrade existing shares table CHECK constraint to allow media_type='downloads'."""
+        row = self._con.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='shares'"
+        ).fetchone()
+        if not row or "'downloads'" in (row[0] or ""):
+            return
+        with self._lock:
+            self._con.execute("PRAGMA foreign_keys = OFF")
+            try:
+                self._con.executescript("""
+                    CREATE TABLE shares_new (
+                        id TEXT PRIMARY KEY,
+                        node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                        name TEXT NOT NULL UNIQUE,
+                        virtual_root TEXT NOT NULL,
+                        media_type TEXT NOT NULL DEFAULT 'mixed' CHECK (media_type IN ('movies', 'series', 'music', 'books', 'downloads', 'mixed')),
+                        local_path TEXT,
+                        read_only_default INTEGER NOT NULL DEFAULT 1,
+                        hide_origin_default INTEGER NOT NULL DEFAULT 1,
+                        quota_bytes INTEGER,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    INSERT INTO shares_new SELECT * FROM shares;
+                    DROP TABLE shares;
+                    ALTER TABLE shares_new RENAME TO shares;
+                """)
+                self._con.commit()
+            finally:
+                self._con.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         with self._lock:

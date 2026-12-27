@@ -160,6 +160,13 @@ def build_item_map(
     return item_map, dict(stats)
 
 
+def _norm_username(name: str, ignore_accents: bool = True) -> str:
+    s = (name or "").strip().lower()
+    if ignore_accents:
+        s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+    return s
+
+
 def merge_jellyfin_dbs(
     src_db: str,
     dst_db: str,
@@ -170,11 +177,12 @@ def merge_jellyfin_dbs(
     dst_avatars: str | None = None,
     path_maps: list[tuple[str, str]] | None = None,
     user_map: dict[str, str] | None = None,
+    ignore_accents: bool = True,
     apply: bool = False,
 ) -> dict:
     dry_run = not apply
     pmaps = path_maps or []
-    umap_in = {k.lower(): v.lower() for k, v in (user_map or {}).items()}
+    umap_in = {_norm_username(k, ignore_accents): _norm_username(v, ignore_accents) for k, v in (user_map or {}).items()}
 
     src = _open_ro(src_db)
     dst = _open_rw(dst_db, dry_run)
@@ -208,7 +216,7 @@ def merge_jellyfin_dbs(
         report["item_match_methods"] = match_methods
 
         # Users
-        dst_users_by_name = {r["Username"].lower(): r["Id"] for r in dst.execute("SELECT Id, Username FROM Users")}
+        dst_users_by_name = {_norm_username(r["Username"], ignore_accents): r["Id"] for r in dst.execute("SELECT Id, Username FROM Users")}
         dst_users_by_id = {r["Id"].upper() for r in dst.execute("SELECT Id FROM Users")}
         max_internal_id = dst.execute("SELECT COALESCE(MAX(InternalId), 0) FROM Users").fetchone()[0]
         src_ucols = set(_table_cols(src, "Users"))
@@ -218,7 +226,7 @@ def merge_jellyfin_dbs(
         new_users: list[str] = []
         matched_users: list[str] = []
         for u in src.execute("SELECT * FROM Users"):
-            uname_l = u["Username"].lower()
+            uname_l = _norm_username(u["Username"], ignore_accents)
             target_name = umap_in.get(uname_l, uname_l)
             if target_name in dst_users_by_name:
                 user_id_map[u["Id"].upper()] = dst_users_by_name[target_name]

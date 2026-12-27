@@ -130,11 +130,27 @@
     $("#app-view").classList.remove("hidden");
     $("#sidebar-node").textContent = status.node_name;
     $("#whoami").textContent = `${status.user.username} (${status.user.role})`;
-    await refreshTab();
+    const initialTab = _tabFromHash();
+    if (initialTab) {
+      await switchTab(initialTab, false);
+    } else {
+      history.replaceState(null, "", `#${state.tab}`);
+      await refreshTab();
+    }
   }
 
-  function switchTab(tab) {
+  const VALID_TABS = ["topology", "nodes", "invites", "storage", "jellyfin", "seerr", "audit", "settings"];
+  function _tabFromHash() {
+    const h = (window.location.hash || "").replace(/^#\/?/, "").trim();
+    return VALID_TABS.includes(h) ? h : null;
+  }
+
+  async function switchTab(tab, pushHistory = true) {
+    if (!VALID_TABS.includes(tab)) tab = "topology";
     state.tab = tab;
+    if (pushHistory && window.location.hash !== `#${tab}`) {
+      history.pushState({ tab }, "", `#${tab}`);
+    }
     document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     const labels = {
@@ -148,8 +164,17 @@
       settings: "Settings",
     };
     $("#page-title").textContent = labels[tab] || tab;
-    refreshTab();
+    await refreshTab();
   }
+
+  window.addEventListener("popstate", () => {
+    const t = _tabFromHash() || "topology";
+    if (t !== state.tab && state.user) switchTab(t, false);
+  });
+  window.addEventListener("hashchange", () => {
+    const t = _tabFromHash();
+    if (t && t !== state.tab && state.user) switchTab(t, false);
+  });
 
   async function refreshTab() {
     const btn = $("#refresh-btn");
@@ -323,6 +348,7 @@
         <td>
           ${!n.is_local && !n.revoked && state.user.role === "admin"
             ? `<button class="btn small-btn" data-check="${esc(n.id)}">Check</button>
+               <button class="btn small-btn" data-edit-node="${esc(n.id)}" data-node-name="${esc(n.name)}" data-node-url="${esc(n.url)}">Edit</button>
                <button class="btn danger small-btn" data-revoke="${esc(n.id)}">Revoke</button>`
             : ""}
         </td>
@@ -330,9 +356,31 @@
     $("#nodes-table").innerHTML = `<table><thead><tr><th>Name</th><th>Status</th><th>Role</th><th>Jellyfin</th><th>Network</th><th>Key FP</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`;
     document.querySelectorAll("[data-check]").forEach((b) => {
       b.onclick = async () => {
-        const res = await api(`/api/swarm/nodes/${b.dataset.check}/check`, { method: "POST" });
-        toast(`Status: ${res.status}`);
-        loadNodes();
+        b.disabled = true;
+        b.textContent = "Checking…";
+        showProgressBanner("Checking peer node", "Sending health probe...", null, "running");
+        try {
+          const res = await api(`/api/swarm/nodes/${b.dataset.check}/check`, { method: "POST" });
+          showProgressBanner("Peer check done", `Status: ${res.status}`, 100, res.status === "online" ? "done" : "error");
+          toast(`Status: ${res.status}`);
+          await loadNodes();
+        } finally { b.disabled = false; b.textContent = "Check"; }
+      };
+    });
+    document.querySelectorAll("[data-edit-node]").forEach((b) => {
+      b.onclick = async () => {
+        const newName = prompt("Node display name:", b.dataset.nodeName);
+        if (newName === null) return;
+        const newUrl = prompt("Peer reachable URL:", b.dataset.nodeUrl);
+        if (newUrl === null) return;
+        try {
+          await api(`/api/swarm/nodes/${b.dataset.editNode}`, {
+            method: "PATCH",
+            body: JSON.stringify({ name: newName.trim(), url: newUrl.trim() }),
+          });
+          toast("Node updated");
+          await loadNodes();
+        } catch (err) { toast(err.message, true); }
       };
     });
     document.querySelectorAll("[data-revoke]").forEach((b) => {
@@ -374,16 +422,18 @@
       <tr>
         <td><strong>${esc(s.name)}</strong> ${!s.local_path && s.node_status ? '<span class="pill">remote</span>' : ""}</td>
         <td>${esc(s.virtual_root)}</td>
-        <td>${esc(s.media_type)}</td>
+        <td>${esc(s.media_type)} ${s.media_type === "downloads" ? '<span class="pill warn">unmerged · seed</span>' : ""}</td>
         <td>${esc(s.node_name)} <span class="pill ${esc(s.node_status)}">${esc(s.node_status)}</span></td>
         <td>${esc(s.item_count)} (${esc(fmtBytes(s.total_bytes))})</td>
         <td>${s.read_only_default ? "RO" : "RW"} · ${s.hide_origin_default ? "Virtual" : "Direct"}</td>
-        <td>${s.local_path ? `<button class="btn small-btn" data-idx="${esc(s.id)}">Re-index</button>` : '<span class="muted tiny">peer</span>'}</td>
+        <td>${s.local_path ? `<button class="btn small-btn" data-idx="${esc(s.id)}">Re-index</button>` : `<button class="btn small-btn" data-idx="${esc(s.id)}">Re-sync</button>`}</td>
       </tr>`).join("");
     $("#shares-table").innerHTML = `<table><thead><tr><th>Name</th><th>Virtual Root</th><th>Type</th><th>Origin</th><th>Size</th><th>Policy</th><th></th></tr></thead><tbody>${srows || '<tr><td colspan="7" class="muted">No shares yet.</td></tr>'}</tbody></table>`;
     document.querySelectorAll("[data-idx]").forEach((b) => {
       b.onclick = async () => {
+        const orig = b.textContent;
         b.disabled = true;
+        b.textContent = "Working…";
         showProgressBanner("Indexing share", "Scanning files...", null, "running");
         startJobPolling();
         try {
@@ -394,6 +444,7 @@
           toast(err.message, true);
         } finally {
           b.disabled = false;
+          b.textContent = orig;
           pollJobs();
         }
       };
@@ -599,6 +650,12 @@
   $("#share-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
+    const btn = f.querySelector("button[type=submit]");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Indexing…";
+    showProgressBanner("Adding & indexing share", f.name.value, null, "running");
+    startJobPolling();
     try {
       const res = await api("/api/storage/shares", {
         method: "POST",
@@ -613,8 +670,14 @@
       });
       toast(`Share created (${res.index.indexed} items indexed)`);
       f.reset();
-      loadStorage();
-    } catch (err) { toast(err.message, true); }
+      await loadStorage();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+      pollJobs();
+    }
   };
 
   $("#strm-form").onsubmit = async (e) => {
@@ -662,6 +725,13 @@
     e.preventDefault();
     if (mergeApply && !confirm("Back up destination DB and apply offline merge? Make sure both Jellyfin instances are stopped.")) return;
     const f = e.target;
+    const userMap = {};
+    (f.user_map.value || "").split("\n").forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.includes("=")) return;
+      const [src, dst] = trimmed.split("=", 2);
+      if (src.trim() && dst.trim()) userMap[src.trim()] = dst.trim();
+    });
     try {
       const res = await api("/api/jellyfin/merge", {
         method: "POST",
@@ -669,6 +739,8 @@
           src_db: f.src_db.value,
           dst_db: f.dst_db.value,
           path_maps: f.path_map.value ? [f.path_map.value] : [],
+          user_map: userMap,
+          ignore_accents: f.ignore_accents.checked,
           apply: mergeApply,
         }),
       });

@@ -113,11 +113,11 @@ h1, h2, h3 { margin: 0 0 8px 0; }
 .row-form input { flex: 1; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
 label.checkbox { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
-input, select {
+input, select, textarea {
   background: #0d1320; color: var(--text); border: 1px solid var(--border);
-  border-radius: 8px; padding: 9px 11px; font-size: 0.9rem;
+  border-radius: 8px; padding: 9px 11px; font-size: 0.9rem; font-family: inherit;
 }
-input:focus, select:focus { outline: none; border-color: var(--accent); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 .inline-input { max-width: 240px; }
 
 .btn {

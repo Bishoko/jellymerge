@@ -72,13 +72,14 @@ def test_catalog_recovers_available_when_peer_comes_back_online(tmp_path: Path):
     orig_get = httpx.AsyncClient.get
 
     async def fake_get(self, url, *a, **kw):
-        return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"status": "ok", "node": "truenas-toulouse"})
 
     httpx.AsyncClient.get = fake_get
     try:
         peer = db.fetchone("SELECT * FROM nodes WHERE id='peer-1'")
         st = asyncio.run(check_peer_once(db, peer))
         assert st == "online"
+        assert db.fetchone("SELECT name FROM nodes WHERE id='peer-1'")["name"] == "truenas-toulouse"
         assert db.fetchone("SELECT available FROM catalog_items WHERE id='i1'")["available"] == 1
     finally:
         httpx.AsyncClient.get = orig_get

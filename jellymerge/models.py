@@ -69,7 +69,7 @@ class CreateShareRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     local_path: str = Field(min_length=1, max_length=512)
     virtual_root: str | None = Field(default=None, max_length=128)
-    media_type: Literal["movies", "series", "music", "books", "mixed"] = "mixed"
+    media_type: Literal["movies", "series", "music", "books", "downloads", "mixed"] = "mixed"
     read_only_default: bool = True
     hide_origin_default: bool = True
     quota_bytes: int | None = Field(default=None, ge=1)
@@ -102,6 +102,7 @@ class OfflineMergeRequest(BaseModel):
     dst_avatars: str | None = Field(default=None, max_length=512)
     path_maps: list[str] = Field(default_factory=list)
     user_map: dict[str, str] = Field(default_factory=dict)
+    ignore_accents: bool = True
     apply: bool = False
 
 
