@@ -264,6 +264,25 @@
             <pre id="merge-output" class="code-box hidden"></pre>
           </div>
         </div>
+        <div class="card">
+          <h3>Merge Two Users (Same Jellyfin DB)</h3>
+          <p class="muted small">Combine duplicate accounts like <code>pépito</code> → <code>pepito</code> inside a single stopped Jellyfin DB. Creates a backup before applying.</p>
+          <form id="merge-users-form" class="stack" style="max-width:520px;">
+            <label>Jellyfin DB Path <input name="db_path" required placeholder="/backups/jellyfin.db" /></label>
+            <label>Playback Reporting DB Path (optional) <input name="playback_db_path" placeholder="/backups/playback_reporting.db" /></label>
+            <div class="two-col" style="margin-bottom:0;">
+              <label>Source User (will be merged) <input name="src_username" required placeholder="pepito2" /></label>
+              <label>Target User (kept) <input name="dst_username" required placeholder="pepito" /></label>
+            </div>
+            <label class="checkbox"><input name="delete_source" type="checkbox" checked /> Delete source user after merging</label>
+            <label class="checkbox"><input name="ignore_accents" type="checkbox" checked /> Match usernames ignoring accents &amp; case</label>
+            <div class="btn-row">
+              <button type="submit" data-uapply="false" class="btn">Dry-Run Preview</button>
+              <button type="submit" data-uapply="true" class="btn danger">Backup &amp; Merge Users</button>
+            </div>
+          </form>
+          <pre id="merge-users-output" class="code-box hidden"></pre>
+        </div>
       </div>
 
       <!-- Tab: Seerr Bridge -->

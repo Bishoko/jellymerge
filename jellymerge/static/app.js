@@ -754,6 +754,34 @@
     } catch (err) { toast(err.message, true); }
   };
 
+  let mergeUsersApply = false;
+  document.querySelectorAll("#merge-users-form button[type=submit]").forEach((b) => {
+    b.onclick = () => { mergeUsersApply = b.dataset.uapply === "true"; };
+  });
+  $("#merge-users-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (mergeUsersApply && !confirm(`Merge "${f.src_username.value}" into "${f.dst_username.value}"? Stop Jellyfin first!`)) return;
+    try {
+      const res = await api("/api/jellyfin/merge-users", {
+        method: "POST",
+        body: JSON.stringify({
+          db_path: f.db_path.value,
+          playback_db_path: f.playback_db_path.value || null,
+          src_username: f.src_username.value,
+          dst_username: f.dst_username.value,
+          delete_source: f.delete_source.checked,
+          ignore_accents: f.ignore_accents.checked,
+          apply: mergeUsersApply,
+        }),
+      });
+      const out = $("#merge-users-output");
+      out.classList.remove("hidden");
+      out.textContent = JSON.stringify(res, null, 2);
+      toast(mergeUsersApply ? "Users merged with backup!" : "User merge dry-run ready");
+    } catch (err) { toast(err.message, true); }
+  };
+
   $("#seerr-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;

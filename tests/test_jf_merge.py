@@ -124,3 +124,40 @@ def test_merge_users_ignores_accents_and_supports_user_map(tmp_path: Path):
     )
     assert rep["users"]["new"] == []
     assert sorted(rep["users"]["matched_existing"]) == ["old_nick", "pépito"]
+
+
+def test_merge_same_db_users_combines_history_and_deletes_source(tmp_path: Path):
+    from jellymerge.services.jf_merge import merge_same_db_users
+
+    db = tmp_path / "jf.db"
+    pb = tmp_path / "pb.db"
+    c = _init_db(db)
+    c.execute("CREATE TABLE ActivityLogs (Id INTEGER PRIMARY KEY AUTOINCREMENT, UserId TEXT, Name TEXT)")
+    c.execute("INSERT INTO Users VALUES ('U1', 1, 'pepito', 'PEPITO', 'h1')")
+    c.execute("INSERT INTO Users VALUES ('U2', 2, 'pepito2', 'PEPITO2', 'h2')")
+    c.execute("INSERT INTO UserData VALUES ('M1', 'U1', 'k1', NULL, 0, '2026-11-01', NULL, 1, 0, 1, NULL, NULL, NULL)")
+    c.execute("INSERT INTO UserData VALUES ('M1', 'U2', 'k1', NULL, 1, '2026-12-01', 1, 2, 0, 1, 8.5, NULL, NULL)")
+    c.execute("INSERT INTO UserData VALUES ('M2', 'U2', 'k2', NULL, 0, '2026-12-02', NULL, 1, 500, 0, NULL, NULL, NULL)")
+    c.execute("INSERT INTO ActivityLogs (UserId, Name) VALUES ('U1', 'log1')")
+    c.execute("INSERT INTO ActivityLogs (UserId, Name) VALUES ('U2', 'log2')")
+    c.commit(); c.close()
+
+    pc = sqlite3.connect(str(pb))
+    pc.execute("CREATE TABLE PlaybackActivity (DateCreated TEXT, UserId TEXT, ItemId TEXT, ItemType TEXT, ItemName TEXT, PlaybackMethod TEXT, ClientName TEXT, DeviceName TEXT, PlayDuration INTEGER)")
+    pc.execute("INSERT INTO PlaybackActivity VALUES ('2026-12-01', 'U2', 'M1', 'Movie', 'Film', 'DirectPlay', 'Web', 'Chrome', 300)")
+    pc.commit(); pc.close()
+
+    dry = merge_same_db_users(str(db), "pepito2", "pepito", playback_db_path=str(pb), apply=False)
+    assert dry["userdata"] == {"merged": 1, "moved": 1}
+    assert dry["activity_logs_moved"] == 1
+    assert dry["playback_activity_moved"] == 1
+
+    rep = merge_same_db_users(str(db), "pepito2", "pepito", backup_dir=tmp_path / "bk", playback_db_path=str(pb), apply=True)
+    assert rep["deleted_source"] is True
+    assert rep["integrity_check"] == "ok"
+    assert len(rep["backups"]) == 2
+    cc = sqlite3.connect(str(db))
+    assert cc.execute("SELECT Username FROM Users").fetchall() == [("pepito",)]
+    assert cc.execute("SELECT PlayCount, IsFavorite, Rating FROM UserData WHERE UserId='U1' AND ItemId='M1'").fetchone() == (3, 1, 8.5)
+    assert cc.execute("SELECT COUNT(*) FROM ActivityLogs WHERE UserId='U1'").fetchone()[0] == 2
+    assert sqlite3.connect(str(pb)).execute("SELECT UserId FROM PlaybackActivity").fetchone()[0] == "U1"

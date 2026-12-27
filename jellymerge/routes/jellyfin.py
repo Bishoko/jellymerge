@@ -10,10 +10,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from jellymerge.audit import log_event
 from jellymerge.config import Settings
 from jellymerge.db import Database
-from jellymerge.models import IntegrationRequest, OfflineMergeRequest
+from jellymerge.models import IntegrationRequest, MergeLocalUsersRequest, OfflineMergeRequest
 from jellymerge.permissions import get_current_session, get_db, require_role
 from jellymerge.security import SecretBox, validate_http_url
-from jellymerge.services.jf_merge import merge_jellyfin_dbs
+from jellymerge.services.jf_merge import merge_jellyfin_dbs, merge_same_db_users
 from jellymerge.services.jf_sync import jf_health
 
 router = APIRouter(prefix="/api/jellyfin", tags=["jellyfin"])
@@ -116,4 +116,39 @@ def run_offline_merge(
     log_event(db, "user", sess["user_id"], "jellyfin.merge_apply" if payload.apply else "jellyfin.merge_dry_run",
               payload.dst_db, request.client.host if request.client else None, True,
               {"new_users": len(report["users"]["new"]), "userdata": report["userdata"]})
+    return report
+
+
+@router.post("/merge-users")
+def run_same_db_user_merge(
+    payload: MergeLocalUsersRequest,
+    request: Request,
+    sess: dict = Depends(require_role("admin")),
+    db: Database = Depends(get_db),
+) -> dict:
+    """Merge two user accounts inside the same Jellyfin DB (with backup & dry-run)."""
+    if not os.path.isfile(payload.db_path):
+        raise HTTPException(status_code=400, detail="db_path does not exist")
+    settings: Settings = request.app.state.settings
+    try:
+        report = merge_same_db_users(
+            db_path=payload.db_path,
+            src_username=payload.src_username,
+            dst_username=payload.dst_username,
+            backup_dir=settings.backup_dir,
+            playback_db_path=payload.playback_db_path,
+            delete_source=payload.delete_source,
+            ignore_accents=payload.ignore_accents,
+            apply=payload.apply,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_event(
+        db, "user", sess["user_id"],
+        "jellyfin.user_merge_apply" if payload.apply else "jellyfin.user_merge_dry_run",
+        f"{payload.src_username}->{payload.dst_username}",
+        request.client.host if request.client else None, True,
+        {"userdata": report["userdata"], "activity_logs": report["activity_logs_moved"]},
+    )
     return report

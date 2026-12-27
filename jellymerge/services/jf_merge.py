@@ -408,3 +408,151 @@ def merge_jellyfin_dbs(
     finally:
         src.close()
         dst.close()
+
+
+def merge_same_db_users(
+    db_path: str,
+    src_username: str,
+    dst_username: str,
+    backup_dir: Path | None = None,
+    playback_db_path: str | None = None,
+    delete_source: bool = True,
+    ignore_accents: bool = True,
+    apply: bool = False,
+) -> dict:
+    """Merge src_username into dst_username inside the same Jellyfin SQLite DB.
+
+    Merges UserData (OR/sum/latest), reassigns ActivityLogs, Devices, and
+    PlaybackActivity, updates LastActivityDate/LastLoginDate, and optionally
+    removes src_username. Always creates a timestamped .backup() when apply=True.
+    """
+    dry_run = not apply
+    con = _open_rw(db_path, dry_run)
+    report: dict = {
+        "mode": "apply" if apply else "dry_run",
+        "src_username": src_username,
+        "dst_username": dst_username,
+        "backups": [],
+    }
+    try:
+        users = con.execute("SELECT * FROM Users").fetchall()
+        src_norm = _norm_username(src_username, ignore_accents)
+        dst_norm = _norm_username(dst_username, ignore_accents)
+        src_u = next((u for u in users if _norm_username(u["Username"], ignore_accents) == src_norm), None)
+        dst_u = next((u for u in users if _norm_username(u["Username"], ignore_accents) == dst_norm), None)
+        if not src_u:
+            raise ValueError(f"Source user not found: {src_username}")
+        if not dst_u:
+            raise ValueError(f"Destination user not found: {dst_username}")
+        if src_u["Id"] == dst_u["Id"]:
+            raise ValueError("Source and destination resolve to the same user")
+
+        suid, duid = src_u["Id"], dst_u["Id"]
+        report["src_user"] = {"username": src_u["Username"], "id": suid}
+        report["dst_user"] = {"username": dst_u["Username"], "id": duid}
+
+        if apply and backup_dir is not None:
+            report["backups"].append(_backup_sqlite(db_path, backup_dir, f"jellyfin-pre-usermerge-{src_u['Username']}"))
+            if playback_db_path and os.path.isfile(playback_db_path):
+                report["backups"].append(_backup_sqlite(playback_db_path, backup_dir, f"playback-pre-usermerge-{src_u['Username']}"))
+
+        # Merge UserData
+        ud_stats: Counter = Counter()
+        ud_cols = _table_cols(con, "UserData")
+        for r in con.execute("SELECT * FROM UserData WHERE UserId=?", (suid,)).fetchall():
+            ex = con.execute(
+                "SELECT * FROM UserData WHERE ItemId=? AND UserId=? AND CustomDataKey=?",
+                (r["ItemId"], duid, r["CustomDataKey"]),
+            ).fetchone()
+            if ex is None:
+                ud_stats["moved"] += 1
+                if not dry_run:
+                    vals = [duid if c == "UserId" else r[c] for c in ud_cols]
+                    con.execute(
+                        f'INSERT INTO UserData ({",".join(ud_cols)}) VALUES ({",".join("?" for _ in ud_cols)})',
+                        vals,
+                    )
+                    con.execute(
+                        "DELETE FROM UserData WHERE ItemId=? AND UserId=? AND CustomDataKey=?",
+                        (r["ItemId"], suid, r["CustomDataKey"]),
+                    )
+            else:
+                played = 1 if (ex["Played"] or r["Played"]) else 0
+                fav = 1 if (ex["IsFavorite"] or r["IsFavorite"]) else 0
+                pcount = (ex["PlayCount"] or 0) + (r["PlayCount"] or 0)
+                el, sl = ex["LastPlayedDate"] or "", r["LastPlayedDate"] or ""
+                latest = r if sl > el else ex
+                lpd = max(el, sl) or None
+                ticks = latest["PlaybackPositionTicks"]
+                rating = latest["Rating"] if latest["Rating"] is not None else (ex["Rating"] if ex["Rating"] is not None else r["Rating"])
+                likes = latest["Likes"] if latest["Likes"] is not None else (ex["Likes"] if ex["Likes"] is not None else r["Likes"])
+                ud_stats["merged"] += 1
+                if not dry_run:
+                    con.execute(
+                        """UPDATE UserData SET Played=?, IsFavorite=?, PlayCount=?, LastPlayedDate=?,
+                           PlaybackPositionTicks=?, Rating=?, Likes=?
+                           WHERE ItemId=? AND UserId=? AND CustomDataKey=?""",
+                        (played, fav, pcount, lpd, ticks, rating, likes, r["ItemId"], duid, r["CustomDataKey"]),
+                    )
+                    con.execute(
+                        "DELETE FROM UserData WHERE ItemId=? AND UserId=? AND CustomDataKey=?",
+                        (r["ItemId"], suid, r["CustomDataKey"]),
+                    )
+        report["userdata"] = dict(ud_stats)
+
+        # Reassign ActivityLogs & Devices
+        al_cnt = con.execute("SELECT COUNT(*) FROM ActivityLogs WHERE UserId=?", (suid,)).fetchone()[0] if _has_table(con, "ActivityLogs") else 0
+        dev_cnt = con.execute("SELECT COUNT(*) FROM Devices WHERE UserId=?", (suid,)).fetchone()[0] if _has_table(con, "Devices") else 0
+        report["activity_logs_moved"] = al_cnt
+        report["devices_moved"] = dev_cnt
+        if not dry_run:
+            if _has_table(con, "ActivityLogs"):
+                con.execute("UPDATE ActivityLogs SET UserId=? WHERE UserId=?", (duid, suid))
+            if _has_table(con, "Devices"):
+                con.execute("UPDATE Devices SET UserId=? WHERE UserId=?", (duid, suid))
+            # Keep latest LastActivityDate / LastLoginDate
+            src_keys = set(src_u.keys())
+            if "LastActivityDate" in src_keys:
+                la = max(src_u["LastActivityDate"] or "", dst_u["LastActivityDate"] or "") or None
+                ll = max(src_u["LastLoginDate"] or "", dst_u["LastLoginDate"] or "") or None
+                con.execute("UPDATE Users SET LastActivityDate=?, LastLoginDate=? WHERE Id=?", (la, ll, duid))
+            if delete_source:
+                for t in ("Permissions", "Preferences", "AccessSchedules", "DisplayPreferences",
+                          "ItemDisplayPreferences", "CustomItemDisplayPreferences", "ImageInfos", "UserData"):
+                    if _has_table(con, t):
+                        con.execute(f'DELETE FROM "{t}" WHERE UserId=?', (suid,))
+                con.execute("DELETE FROM Users WHERE Id=?", (suid,))
+                report["deleted_source"] = True
+            else:
+                report["deleted_source"] = False
+            con.commit()
+            report["integrity_check"] = con.execute("PRAGMA integrity_check").fetchone()[0]
+            report["foreign_key_issues"] = len(con.execute("PRAGMA foreign_key_check").fetchall())
+        else:
+            report["deleted_source"] = delete_source
+
+        # Playback Reporting DB
+        if playback_db_path and os.path.isfile(playback_db_path):
+            sp = _open_rw(playback_db_path, dry_run)
+            try:
+                suid_nd = suid.replace("-", "").lower()
+                duid_nd = duid.replace("-", "").lower()
+                pb_hyphen = sp.execute("SELECT COUNT(*) FROM PlaybackActivity WHERE LOWER(UserId)=?", (suid.lower(),)).fetchone()[0]
+                pb_nodash = (
+                    sp.execute("SELECT COUNT(*) FROM PlaybackActivity WHERE LOWER(UserId)=?", (suid_nd,)).fetchone()[0]
+                    if suid_nd != suid.lower() else 0
+                )
+                report["playback_activity_moved"] = pb_hyphen + pb_nodash
+                if not dry_run:
+                    sp.execute("UPDATE PlaybackActivity SET UserId=? WHERE LOWER(UserId)=?", (duid, suid.lower()))
+                    if suid_nd != suid.lower():
+                        sp.execute("UPDATE PlaybackActivity SET UserId=? WHERE LOWER(UserId)=?", (duid_nd, suid_nd))
+                    if delete_source and _has_table(sp, "UserList"):
+                        sp.execute("DELETE FROM UserList WHERE LOWER(UserId) IN (?, ?)", (suid.lower(), suid_nd))
+                    sp.commit()
+            finally:
+                sp.close()
+
+        return report
+    finally:
+        con.close()

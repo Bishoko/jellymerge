@@ -106,6 +106,16 @@ class OfflineMergeRequest(BaseModel):
     apply: bool = False
 
 
+class MergeLocalUsersRequest(BaseModel):
+    db_path: str = Field(min_length=1, max_length=512)
+    src_username: str = Field(min_length=1, max_length=80)
+    dst_username: str = Field(min_length=1, max_length=80)
+    playback_db_path: str | None = Field(default=None, max_length=512)
+    delete_source: bool = True
+    ignore_accents: bool = True
+    apply: bool = False
+
+
 class StrmSyncRequest(BaseModel):
     share_id: str | None = None
     target_dir: str | None = Field(default=None, max_length=512)
