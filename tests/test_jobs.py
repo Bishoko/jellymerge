@@ -82,3 +82,48 @@ def test_catalog_recovers_available_when_peer_comes_back_online(tmp_path: Path):
         assert db.fetchone("SELECT available FROM catalog_items WHERE id='i1'")["available"] == 1
     finally:
         httpx.AsyncClient.get = orig_get
+
+
+def test_strm_auto_refresh_skips_fresh_and_rotates_stale(tmp_path: Path):
+    from jellymerge.services.strm import maybe_auto_refresh_strm
+
+    media = tmp_path / "movies"
+    media.mkdir()
+    (media / "m.mkv").write_bytes(b"video")
+
+    cfg = Settings(data_dir=tmp_path / "data", strm_dir=tmp_path / "strm", node_name="hub", public_url="http://hub:1816")
+    app = create_app(cfg, enable_background_health=False)
+    client = TestClient(app)
+    csrf = client.post(
+        "/api/auth/setup",
+        json={"username": "admin", "password": "StrongPassword!123", "node_name": "hub"},
+    ).json()["csrf_token"]
+    client.post("/api/storage/shares", headers={"X-CSRF-Token": csrf},
+                json={"name": "movies", "local_path": str(media), "media_type": "movies"})
+
+    # Never synced manually -> does not auto-run yet
+    assert maybe_auto_refresh_strm(
+        app.state.db, app.state.secret_box, cfg.public_url, cfg.strm_dir,
+        enabled=True, interval_hours=24, token_ttl_seconds=604800,
+    ) is None
+
+    # Initial manual sync sets last_strm_refresh_ts
+    client.post("/api/sync/strm", headers={"X-CSRF-Token": csrf}, json={"token_ttl_seconds": 3600})
+    strm_file = cfg.strm_dir / "movies" / "m.strm"
+    old_url = strm_file.read_text()
+
+    # Fresh -> skipped
+    assert maybe_auto_refresh_strm(
+        app.state.db, app.state.secret_box, cfg.public_url, cfg.strm_dir,
+        enabled=True, interval_hours=24, token_ttl_seconds=604800,
+    ) is None
+
+    # Simulate stale timestamp (> interval) -> rotates cleanly & atomically (no .tmp left)
+    app.state.db.set_meta("last_strm_refresh_ts", str(int(time.time()) - 90000))
+    res = maybe_auto_refresh_strm(
+        app.state.db, app.state.secret_box, cfg.public_url, cfg.strm_dir,
+        enabled=True, interval_hours=24, token_ttl_seconds=604800, jobs=app.state.jobs,
+    )
+    assert res and res["written"] == 1
+    assert strm_file.read_text() != old_url
+    assert not list(cfg.strm_dir.rglob("*.tmp"))

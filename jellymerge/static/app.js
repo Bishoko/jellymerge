@@ -478,14 +478,18 @@
     setField(f.public_url, s.public_url);
     setField(f.session_ttl_seconds, s.session_ttl_seconds);
     setField(f.stream_token_ttl_seconds, s.stream_token_ttl_seconds);
+    setField(f.strm_refresh_interval_hours, s.strm_refresh_interval_hours);
+    setField(f.strm_token_ttl_seconds, s.strm_token_ttl_seconds);
     setField(f.invite_ttl_seconds, s.invite_ttl_seconds);
     setField(f.health_interval_seconds, s.health_interval_seconds);
     setField(f.peer_clock_skew_seconds, s.peer_clock_skew_seconds);
+    f.strm_auto_refresh_enabled.checked = !!s.strm_auto_refresh_enabled;
     f.cookie_secure.checked = !!s.cookie_secure;
     f.allow_private_peer_urls.checked = !!s.allow_private_peer_urls;
     const meta = $("#settings-meta");
     meta.classList.remove("hidden");
-    meta.textContent = `Node ID: ${s.node_id} · Port: ${s.port} · TLS: ${s.tls_enabled ? (s.mtls_enabled ? "mTLS" : "on") : "off (reverse proxy/overlay)"} · Data: ${s.data_dir}`;
+    const lastStrm = s.last_strm_refresh_ts ? fmtTime(s.last_strm_refresh_ts) : "never";
+    meta.textContent = `Node ID: ${s.node_id} · Port: ${s.port} · Last .strm refresh: ${lastStrm} · TLS: ${s.tls_enabled ? (s.mtls_enabled ? "mTLS" : "on") : "off (reverse proxy/overlay)"}`;
   }
 
   // -------------------------------------------------------------------------
@@ -723,9 +727,12 @@
           public_url: strVal(f.public_url),
           session_ttl_seconds: numVal(f.session_ttl_seconds),
           stream_token_ttl_seconds: numVal(f.stream_token_ttl_seconds),
+          strm_refresh_interval_hours: numVal(f.strm_refresh_interval_hours),
+          strm_token_ttl_seconds: numVal(f.strm_token_ttl_seconds),
           invite_ttl_seconds: numVal(f.invite_ttl_seconds),
           health_interval_seconds: numVal(f.health_interval_seconds),
           peer_clock_skew_seconds: numVal(f.peer_clock_skew_seconds),
+          strm_auto_refresh_enabled: f.strm_auto_refresh_enabled.checked,
           cookie_secure: f.cookie_secure.checked,
           allow_private_peer_urls: f.allow_private_peer_urls.checked,
         }),

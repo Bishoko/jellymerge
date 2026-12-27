@@ -127,6 +127,9 @@ class UpdateSettingsRequest(BaseModel):
     allow_private_peer_urls: bool | None = None
     session_ttl_seconds: int | None = Field(default=None, ge=300, le=60 * 60 * 24 * 30)
     stream_token_ttl_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24 * 7)
+    strm_auto_refresh_enabled: bool | None = None
+    strm_refresh_interval_hours: int | None = Field(default=None, ge=1, le=168)
+    strm_token_ttl_seconds: int | None = Field(default=None, ge=3600, le=60 * 60 * 24 * 30)
     invite_ttl_seconds: int | None = Field(default=None, ge=60, le=60 * 60 * 24)
     health_interval_seconds: int | None = Field(default=None, ge=10, le=600)
     peer_clock_skew_seconds: int | None = Field(default=None, ge=10, le=300)

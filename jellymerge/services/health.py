@@ -194,6 +194,8 @@ async def health_loop(
     settings: Settings,
     stop_event: asyncio.Event,
     identity: NodeIdentity | None = None,
+    secret_box=None,
+    jobs=None,
 ) -> None:
     tick = 0
     while not stop_event.is_set():
@@ -208,6 +210,23 @@ async def health_loop(
                         *(sync_peer_catalog_once(db, identity, p) for p in online_peers),
                         return_exceptions=True,
                     )
+        # Rotate .strm HMAC tokens automatically well before they expire
+        if secret_box is not None and tick % 10 == 0:
+            from jellymerge.services.strm import maybe_auto_refresh_strm
+            try:
+                await asyncio.to_thread(
+                    maybe_auto_refresh_strm,
+                    db,
+                    secret_box,
+                    settings.public_url,
+                    settings.strm_dir,
+                    enabled=settings.strm_auto_refresh_enabled,
+                    interval_hours=settings.strm_refresh_interval_hours,
+                    token_ttl_seconds=settings.strm_token_ttl_seconds,
+                    jobs=jobs,
+                )
+            except Exception as exc:
+                log.warning("Auto .strm refresh failed: %s", exc)
         tick += 1
         now = int(time.time())
         db.execute("UPDATE nodes SET status='online', last_seen=?, updated_at=? WHERE is_local=1 AND revoked=0", (now, now))

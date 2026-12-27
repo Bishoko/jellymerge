@@ -177,7 +177,9 @@ def materialize_strm_files(
         try:
             dest = safe_resolve_under(target_dir, stem)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(stream_url + "\n", encoding="utf-8")
+            tmp = dest.parent / (dest.name + ".tmp")
+            tmp.write_text(stream_url + "\n", encoding="utf-8")
+            os.replace(tmp, dest)
             written += 1
         except (OSError, ValueError) as exc:
             failed += 1
@@ -186,6 +188,8 @@ def materialize_strm_files(
         if progress_cb and (idx % 50 == 0 or idx == total_items):
             progress_cb(idx, max(1, total_items), f"Writing .strm ({idx}/{total_items})")
 
+    import time
+    db.set_meta("last_strm_refresh_ts", str(int(time.time())))
     return {
         "written": written,
         "skipped_offline_kept": skipped_offline,
@@ -193,3 +197,47 @@ def materialize_strm_files(
         "sample_errors": errors,
         "target_dir": str(target_dir),
     }
+
+
+def maybe_auto_refresh_strm(
+    db: Database,
+    secret_box: SecretBox,
+    public_base_url: str,
+    target_dir: Path,
+    *,
+    enabled: bool,
+    interval_hours: int,
+    token_ttl_seconds: int,
+    jobs=None,
+) -> dict | None:
+    """Rotate .strm HMAC tokens automatically before they expire."""
+    import time
+
+    if not enabled:
+        return None
+    # Only auto-refresh once at least one .strm sync has already been run (or catalog has items)
+    last_ts = int(db.get_meta("last_strm_refresh_ts") or "0")
+    if last_ts == 0:
+        return None
+    # Always refresh before half the token TTL elapses
+    max_age = min(interval_hours * 3600, max(3600, token_ttl_seconds // 2))
+    if (time.time() - last_ts) < max_age:
+        return None
+    job = jobs.create("strm", "Auto-rotating .strm tokens", total=1, message="Refreshing signed URLs...") if jobs else None
+    try:
+        res = materialize_strm_files(
+            db=db,
+            secret_box=secret_box,
+            public_base_url=public_base_url,
+            target_dir=target_dir,
+            stream_mode="relay",
+            token_ttl_seconds=token_ttl_seconds,
+            progress_cb=jobs.progress_cb(job.id) if job else None,
+        )
+        if job:
+            jobs.finish(job.id, res, f"Auto-rotated {res['written']} .strm tokens")
+        return res
+    except Exception as exc:
+        if job:
+            jobs.fail(job.id, str(exc))
+        raise
