@@ -161,3 +161,50 @@ def test_merge_same_db_users_combines_history_and_deletes_source(tmp_path: Path)
     assert cc.execute("SELECT PlayCount, IsFavorite, Rating FROM UserData WHERE UserId='U1' AND ItemId='M1'").fetchone() == (3, 1, 8.5)
     assert cc.execute("SELECT COUNT(*) FROM ActivityLogs WHERE UserId='U1'").fetchone()[0] == 2
     assert sqlite3.connect(str(pb)).execute("SELECT UserId FROM PlaybackActivity").fetchone()[0] == "U1"
+
+
+def test_backup_node_db_local_and_peer_admin_gate(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from jellymerge.config import Settings
+    from jellymerge.main import create_app
+    from jellymerge.security import NodeIdentity
+
+    jf_db = tmp_path / "jellyfin.db"
+    pb_db = tmp_path / "playback_reporting.db"
+    _init_db(jf_db).close()
+    sqlite3.connect(str(pb_db)).execute("CREATE TABLE PlaybackActivity (DateCreated TEXT)").close()
+
+    cfg = Settings(data_dir=tmp_path / "data", strm_dir=tmp_path / "strm", node_name="hub", public_url="http://hub:1816")
+    app = create_app(cfg, enable_background_health=False)
+    client = TestClient(app)
+    csrf = client.post(
+        "/api/auth/setup",
+        json={"username": "admin", "password": "StrongPassword!123", "node_name": "hub"},
+    ).json()["csrf_token"]
+    client.put(
+        "/api/jellyfin",
+        headers={"X-CSRF-Token": csrf},
+        json={"url": "http://127.0.0.1:8096", "api_key": "tok", "db_path": str(jf_db), "playback_db_path": str(pb_db)},
+    )
+
+    # Local backup works & returns both paths
+    bk = client.post("/api/jellyfin/backup", headers={"X-CSRF-Token": csrf}, json={"include_playback": True})
+    assert bk.status_code == 200, bk.text
+    assert Path(bk.json()["db_path"]).is_file()
+    assert Path(bk.json()["playback_db_path"]).is_file()
+
+    # Non-admin peer MUST be denied 403
+    inv_m = client.post("/api/swarm/invites", headers={"X-CSRF-Token": csrf}, json={"target_role": "member", "can_admin_swarm": False}).json()
+    km = NodeIdentity.load_or_create(tmp_path / "pm.pem")
+    mid = client.post("/api/peer/pair", json={"invite_token": inv_m["invite_token"], "node_name": "friend", "url": "http://f:1816", "public_key_b64": km.public_key_b64}).json()["assigned_node_id"]
+    hm = km.sign_request("GET", "/api/peer/jellyfin-backup", b"", mid)
+    assert client.get("/api/peer/jellyfin-backup?kind=jellyfin", headers=hm).status_code == 403
+
+    # Admin peer succeeds & receives valid SQLite bytes
+    inv_a = client.post("/api/swarm/invites", headers={"X-CSRF-Token": csrf}, json={"target_role": "admin", "can_admin_swarm": True}).json()
+    ka = NodeIdentity.load_or_create(tmp_path / "pa.pem")
+    aid = client.post("/api/peer/pair", json={"invite_token": inv_a["invite_token"], "node_name": "admin2", "url": "http://a2:1816", "public_key_b64": ka.public_key_b64}).json()["assigned_node_id"]
+    ha = ka.sign_request("GET", "/api/peer/jellyfin-backup", b"", aid)
+    resp = client.get("/api/peer/jellyfin-backup?kind=jellyfin", headers=ha)
+    assert resp.status_code == 200
+    assert resp.content.startswith(b"SQLite format 3\x00")

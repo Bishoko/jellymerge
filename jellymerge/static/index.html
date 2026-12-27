@@ -240,9 +240,27 @@
               <label>Jellyfin URL <input name="url" required placeholder="http://jellyfin:8096" /></label>
               <label>API Key <input name="api_key" type="password" required /></label>
               <label>DB Path (optional, for offline merge) <input name="db_path" placeholder="/jf-config/data/jellyfin.db" /></label>
+              <label>Playback Reporting DB Path (optional) <input name="playback_db_path" placeholder="/jf-config/data/playback_reporting.db" /></label>
               <button type="submit" class="btn primary">Save &amp; Test Connection</button>
             </form>
             <div id="jf-status" class="callout hidden"></div>
+            <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+            <h3>Backup Node DB &amp; Autofill Merger</h3>
+            <p class="muted small">Takes a consistent SQLite snapshot (local or from an admin peer over Ed25519) into <code>/data/backups/</code> and autofills the paths in the Offline DB Merger.</p>
+            <form id="jf-backup-form" class="stack">
+              <label>Node to Back Up <select id="jf-backup-node" name="node_id"></select></label>
+              <label>Autofill Target
+                <select name="target">
+                  <option value="src">Source DB (merge FROM)</option>
+                  <option value="dst">Destination DB (merge INTO)</option>
+                  <option value="local_users">Same-DB User Merge</option>
+                </select>
+              </label>
+              <div class="btn-row">
+                <button type="submit" class="btn primary">Backup DB &amp; Autofill</button>
+              </div>
+            </form>
+            <div id="jf-backup-result" class="callout hidden"></div>
           </div>
 
           <div class="card">
@@ -251,6 +269,8 @@
             <form id="merge-form" class="stack">
               <label>Source DB (read-only) <input name="src_db" required placeholder="/backups/nodeA/jellyfin.db" /></label>
               <label>Destination DB <input name="dst_db" required placeholder="/backups/nodeB/jellyfin.db" /></label>
+              <label>Source Playback DB (optional) <input name="src_playback_db" placeholder="/data/backups/playback-nodeA.db" /></label>
+              <label>Destination Playback DB (optional) <input name="dst_playback_db" placeholder="/data/backups/playback-nodeB.db" /></label>
               <label>Path Map (OLD=NEW) <input name="path_map" placeholder="/media/=/Users/j/NasFilms/" /></label>
               <label>Merge User Pairs (one per line: <code>source=target</code>)
                 <textarea name="user_map" rows="3" placeholder="pépito=pepito&#10;old_nick=new_nick"></textarea>

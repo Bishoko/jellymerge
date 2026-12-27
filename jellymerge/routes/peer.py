@@ -201,6 +201,56 @@ def peer_reindex(
     return {"ok": True, "shares": results}
 
 
+@router.get("/jellyfin-backup")
+def peer_jellyfin_backup(
+    request: Request,
+    kind: str = "jellyfin",
+    peer: dict = Depends(verify_peer_signature),
+    db: Database = Depends(get_db),
+):
+    """Stream a consistent SQLite .backup() of local Jellyfin/playback DB to a swarm-admin peer."""
+    import os
+    import sqlite3
+    import tempfile
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+
+    if not peer.get("can_admin_swarm"):
+        log_event(db, "peer", peer["id"], "peer.jf_backup_denied", kind,
+                  request.client.host if request.client else None, False)
+        raise HTTPException(status_code=403, detail="Peer lacks can_admin_swarm permission for DB backup")
+
+    if kind not in ("jellyfin", "playback"):
+        raise HTTPException(status_code=400, detail="kind must be 'jellyfin' or 'playback'")
+
+    integ = db.fetchone("SELECT * FROM integrations WHERE kind='jellyfin'")
+    if not integ:
+        raise HTTPException(status_code=404, detail="Local Jellyfin integration not configured on peer")
+
+    src_path = integ["db_path"] if kind == "jellyfin" else integ["playback_db_path"]
+    if not src_path or not os.path.isfile(src_path):
+        raise HTTPException(status_code=404, detail=f"Configured {kind} db_path not found on peer")
+
+    fd, tmp_path = tempfile.mkstemp(prefix=f"jm-peer-{kind}-", suffix=".db")
+    os.close(fd)
+    src = sqlite3.connect(f"file:{os.path.abspath(src_path)}?mode=ro", uri=True)
+    out = sqlite3.connect(tmp_path)
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+
+    log_event(db, "peer", peer["id"], "peer.jf_backup_served", kind,
+              request.client.host if request.client else None, True)
+    return FileResponse(
+        tmp_path,
+        media_type="application/x-sqlite3",
+        filename=f"{kind}.db",
+        background=BackgroundTask(lambda p=tmp_path: os.path.exists(p) and os.unlink(p)),
+    )
+
+
 @router.api_route("/stream", methods=["GET", "HEAD"])
 async def peer_stream_file(
     request: Request,

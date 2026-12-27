@@ -116,6 +116,11 @@ class MergeLocalUsersRequest(BaseModel):
     apply: bool = False
 
 
+class BackupNodeDbRequest(BaseModel):
+    node_id: str | None = None
+    include_playback: bool = True
+
+
 class StrmSyncRequest(BaseModel):
     share_id: str | None = None
     target_dir: str | None = Field(default=None, max_length=512)

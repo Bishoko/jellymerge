@@ -478,6 +478,15 @@
     } else {
       box.classList.add("hidden");
     }
+    try {
+      const nodes = await api("/api/swarm/nodes");
+      const sel = $("#jf-backup-node");
+      if (sel) {
+        sel.innerHTML = nodes.filter((n) => !n.revoked).map((n) =>
+          `<option value="${esc(n.id)}">${esc(n.name)}${n.is_local ? " (local)" : ""} — ${esc(n.status)}</option>`
+        ).join("");
+      }
+    } catch (_) {}
   }
 
   async function loadSeerr() {
@@ -712,12 +721,56 @@
     try {
       const res = await api("/api/jellyfin", {
         method: "PUT",
-        body: JSON.stringify({ url: f.url.value, api_key: f.api_key.value, db_path: f.db_path.value || null }),
+        body: JSON.stringify({
+          url: f.url.value,
+          api_key: f.api_key.value,
+          db_path: f.db_path.value || null,
+          playback_db_path: f.playback_db_path.value || null,
+        }),
       });
       f.api_key.value = "";
       toast(`Jellyfin status: ${res.status}`);
       loadJellyfin();
     } catch (err) { toast(err.message, true); }
+  };
+
+  $("#jf-backup-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = f.querySelector("button[type=submit]");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Backing up…";
+    showProgressBanner("Backing up Jellyfin DB", "Creating consistent SQLite snapshot...", null, "running");
+    startJobPolling();
+    try {
+      const res = await api("/api/jellyfin/backup", {
+        method: "POST",
+        body: JSON.stringify({ node_id: f.node_id.value || null, include_playback: true }),
+      });
+      const mf = $("#merge-form");
+      const uf = $("#merge-users-form");
+      if (f.target.value === "src") {
+        mf.src_db.value = res.db_path;
+        if (res.playback_db_path) mf.src_playback_db.value = res.playback_db_path;
+      } else if (f.target.value === "dst") {
+        mf.dst_db.value = res.db_path;
+        if (res.playback_db_path) mf.dst_playback_db.value = res.playback_db_path;
+      } else if (f.target.value === "local_users") {
+        uf.db_path.value = res.db_path;
+        if (res.playback_db_path) uf.playback_db_path.value = res.playback_db_path;
+      }
+      const box = $("#jf-backup-result");
+      box.classList.remove("hidden");
+      box.textContent = `Backed up ${res.node_name} (${fmtBytes(res.size_bytes)}) → ${res.db_path}${res.playback_db_path ? ` + ${res.playback_db_path}` : ""} (autofilled!)`;
+      toast(`Backup ready & autofilled (${fmtBytes(res.size_bytes)})`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+      pollJobs();
+    }
   };
 
   let mergeApply = false;
@@ -741,6 +794,8 @@
         body: JSON.stringify({
           src_db: f.src_db.value,
           dst_db: f.dst_db.value,
+          src_playback_db: f.src_playback_db.value || null,
+          dst_playback_db: f.dst_playback_db.value || null,
           path_maps: f.path_map.value ? [f.path_map.value] : [],
           user_map: userMap,
           ignore_accents: f.ignore_accents.checked,
