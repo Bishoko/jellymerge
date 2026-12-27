@@ -183,11 +183,11 @@ th { color: var(--muted); font-weight: 600; font-size: 0.76rem; text-transform: 
 }
 
 .version-corner {
-  position: fixed; bottom: 10px; left: 12px; z-index: 20;
-  font-size: 0.7rem; color: var(--muted); opacity: 0.75;
+  position: fixed; bottom: 12px; right: 14px; z-index: 50;
+  font-size: 0.72rem; color: var(--text); opacity: 0.85;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: rgba(19,26,39,0.75); border: 1px solid var(--border);
-  border-radius: 6px; padding: 2px 7px; pointer-events: none;
+  background: rgba(19,26,39,0.9); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 9px; pointer-events: none;
 }
 
 /* Live jobs / progress bar banner */

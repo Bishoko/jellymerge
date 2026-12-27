@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from jellymerge import __version__
@@ -109,13 +109,16 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
         )
         return resp
 
-    @app.get("/api/health")
-    def health():
+    def _build_id() -> str:
         import os
         build = os.getenv("JELLYMERGE_BUILD", "local")
         if build.startswith("edge-") and len(build) > 12:
             build = build[:12]
-        return {"status": "ok", "version": __version__, "build": build, "node": cfg.node_name}
+        return build
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "version": __version__, "build": _build_id(), "node": cfg.node_name}
 
     app.include_router(auth.router)
     app.include_router(swarm.router)
@@ -130,9 +133,23 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+        @app.middleware("http")
+        async def static_no_cache(request: Request, call_next):
+            resp = await call_next(request)
+            if request.url.path == "/" or request.url.path.startswith("/static/"):
+                resp.headers["Cache-Control"] = "no-store, must-revalidate"
+            return resp
+
+        def _render_index() -> HTMLResponse:
+            bid = _build_id()
+            html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+            html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={bid}"')
+            html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={bid}"')
+            return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
+
         @app.get("/")
         def index():
-            return FileResponse(str(STATIC_DIR / "index.html"))
+            return _render_index()
 
     @app.exception_handler(404)
     async def not_found_handler(request: Request, exc):
@@ -140,7 +157,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
             return JSONResponse({"detail": "Not found"}, status_code=404)
         index_file = STATIC_DIR / "index.html"
         if index_file.is_file():
-            return FileResponse(str(index_file))
+            return _render_index()
         return JSONResponse({"detail": "Not found"}, status_code=404)
 
     return app

@@ -56,7 +56,7 @@
       if (!active.length && state.jobTimer) {
         clearInterval(state.jobTimer);
         state.jobTimer = null;
-        setTimeout(() => el.classList.add("hidden"), 4500);
+        setTimeout(() => { if (!state.jobTimer) el.classList.add("hidden"); }, 8000);
       }
     } catch (_) {}
   }

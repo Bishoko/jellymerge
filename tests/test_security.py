@@ -46,6 +46,8 @@ def test_security_headers_and_setup_locks(tmp_path: Path):
     ui = client.get("/")
     assert ui.status_code == 200
     assert "text/html" in ui.headers["content-type"]
+    assert "no-store" in ui.headers.get("cache-control", "")
+    assert "/static/app.js?v=" in ui.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/styles.css").status_code == 200
     r = client.get("/api/health")
