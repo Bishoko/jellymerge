@@ -6,7 +6,67 @@
     user: null,
     tab: "topology",
     topology: null,
+    jobTimer: null,
   };
+
+  function showProgressBanner(label, message = "Working...", percent = null, status = "running") {
+    const el = $("#jobs-banner");
+    el.classList.remove("hidden");
+    const width = percent === null ? 40 : Math.max(0, Math.min(100, percent));
+    const cls = percent === null && status === "running" ? "progress-fill indeterminate" : "progress-fill";
+    const pillCls = status === "done" ? "online" : (status === "error" ? "offline" : "warn");
+    const pctTxt = percent === null ? "…" : `${width}%`;
+    el.innerHTML = `
+      <div class="job-row ${esc(status)}">
+        <div class="job-top">
+          <span><strong>${esc(label)}</strong> · <span class="muted">${esc(message)}</span></span>
+          <span class="pill ${pillCls}">${esc(status === "running" ? pctTxt : status)}</span>
+        </div>
+        <div class="progress-track"><div class="${cls}" style="width:${width}%"></div></div>
+      </div>`;
+  }
+
+  async function pollJobs() {
+    try {
+      const jobs = await api("/api/jobs?limit=5");
+      const active = jobs.filter((j) => j.status === "running");
+      const recentDone = jobs.filter((j) => j.status !== "running" && (Date.now() / 1000 - (j.finished_at || 0)) < 8);
+      const shown = [...active, ...recentDone].slice(0, 3);
+      const el = $("#jobs-banner");
+      if (!shown.length) {
+        el.classList.add("hidden");
+        if (state.jobTimer) { clearInterval(state.jobTimer); state.jobTimer = null; }
+        return;
+      }
+      el.classList.remove("hidden");
+      el.innerHTML = shown.map((j) => {
+        const indet = j.status === "running" && (!j.total || j.total <= 1);
+        const pct = j.percent ?? 0;
+        const pillCls = j.status === "done" ? "online" : (j.status === "error" ? "offline" : "warn");
+        const countTxt = j.total > 1 ? ` (${j.current}/${j.total})` : "";
+        return `
+          <div class="job-row ${esc(j.status)}">
+            <div class="job-top">
+              <span><strong>${esc(j.label)}</strong> · <span class="muted">${esc(j.message)}${esc(countTxt)}</span></span>
+              <span class="pill ${pillCls}">${esc(j.status === "running" ? (indet ? "running…" : `${pct}%`) : j.status)}</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill ${indet ? "indeterminate" : ""}" style="width:${indet ? 40 : pct}%"></div></div>
+          </div>`;
+      }).join("");
+      if (!active.length && state.jobTimer) {
+        clearInterval(state.jobTimer);
+        state.jobTimer = null;
+        setTimeout(() => el.classList.add("hidden"), 4500);
+      }
+    } catch (_) {}
+  }
+
+  function startJobPolling() {
+    if (!state.jobTimer) {
+      state.jobTimer = setInterval(pollJobs, 900);
+    }
+    pollJobs();
+  }
 
   const $ = (sel) => document.querySelector(sel);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -92,6 +152,9 @@
   }
 
   async function refreshTab() {
+    const btn = $("#refresh-btn");
+    btn.disabled = true;
+    showProgressBanner("Refreshing view", `Loading ${state.tab}...`, null, "running");
     try {
       if (state.tab === "topology") await loadTopology();
       else if (state.tab === "nodes") await loadNodes();
@@ -101,8 +164,13 @@
       else if (state.tab === "seerr") await loadSeerr();
       else if (state.tab === "audit") await loadAudit();
       else if (state.tab === "settings") await loadSettings();
+      showProgressBanner("Up to date", `Loaded ${state.tab}`, 100, "done");
+      setTimeout(() => { if (!state.jobTimer) $("#jobs-banner").classList.add("hidden"); }, 1500);
     } catch (e) {
+      showProgressBanner("Refresh failed", e.message, 100, "error");
       toast(e.message, true);
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -315,9 +383,19 @@
     $("#shares-table").innerHTML = `<table><thead><tr><th>Name</th><th>Virtual Root</th><th>Type</th><th>Origin</th><th>Size</th><th>Policy</th><th></th></tr></thead><tbody>${srows || '<tr><td colspan="7" class="muted">No shares yet.</td></tr>'}</tbody></table>`;
     document.querySelectorAll("[data-idx]").forEach((b) => {
       b.onclick = async () => {
-        const res = await api(`/api/storage/shares/${b.dataset.idx}/index`, { method: "POST" });
-        toast(`Indexed ${res.indexed} items`);
-        loadStorage();
+        b.disabled = true;
+        showProgressBanner("Indexing share", "Scanning files...", null, "running");
+        startJobPolling();
+        try {
+          const res = await api(`/api/storage/shares/${b.dataset.idx}/index`, { method: "POST" });
+          toast(`Indexed ${res.indexed} items`);
+          await loadStorage();
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          b.disabled = false;
+          pollJobs();
+        }
       };
     });
     await loadCatalog();
@@ -418,6 +496,10 @@
   $("#logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); boot(); };
   $("#catalog-search").oninput = () => loadCatalog();
   $("#sync-peers-btn").onclick = async () => {
+    const btn = $("#sync-peers-btn");
+    btn.disabled = true;
+    showProgressBanner("Syncing peer drives", "Pulling remote catalogs...", null, "running");
+    startJobPolling();
     try {
       const res = await api("/api/swarm/sync-catalogs", { method: "POST" });
       const entries = Object.entries(res.peers || {});
@@ -427,8 +509,9 @@
         const msg = entries.map(([k, v]) => v.status === "ok" ? `${k}: ${v.shares} shares, ${v.items} items` : `${k}: ${v.error || v.status}`).join(" | ");
         toast(msg, entries.some(([, v]) => v.status !== "ok"));
       }
-      loadStorage();
+      await loadStorage();
     } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; pollJobs(); }
   };
 
   $("#setup-form").onsubmit = async (e) => {
@@ -533,6 +616,10 @@
   $("#strm-form").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
+    const btn = f.querySelector("button[type=submit]");
+    btn.disabled = true;
+    showProgressBanner("Generating .strm files", "Starting...", null, "running");
+    startJobPolling();
     try {
       const res = await api("/api/sync/strm", {
         method: "POST",
@@ -543,8 +630,10 @@
       });
       const box = $("#strm-result");
       box.classList.remove("hidden");
-      box.textContent = `Wrote ${res.written} .strm files (${res.skipped_offline_kept} offline preserved) → ${res.target_dir}`;
+      box.textContent = `Wrote ${res.written} .strm files (${res.skipped_offline_kept} offline preserved, ${res.failed || 0} failed) → ${res.target_dir}`;
+      toast(`Generated ${res.written} .strm files`);
     } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; pollJobs(); }
   };
 
   $("#jf-form").onsubmit = async (e) => {

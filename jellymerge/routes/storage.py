@@ -81,15 +81,40 @@ def create_share(
 
 
 @router.post("/api/storage/shares/{share_id}/index")
-def reindex_share(
+async def reindex_share(
     share_id: str,
+    request: Request,
     sess: dict = Depends(require_role("operator")),
     db: Database = Depends(get_db),
 ) -> dict:
     row = db.fetchone("SELECT * FROM shares WHERE id=?", (share_id,))
     if not row:
         raise HTTPException(status_code=404, detail="Share not found")
-    return index_local_share(db, row)
+    jobs = request.app.state.jobs
+    # Remote share: pull fresh catalog from owning peer instead of failing on NULL local_path
+    if not row["local_path"]:
+        from jellymerge.security import NodeIdentity
+        from jellymerge.services.health import sync_peer_catalog_once
+        peer = db.fetchone("SELECT * FROM nodes WHERE id=? AND revoked=0", (row["node_id"],))
+        if not peer:
+            raise HTTPException(status_code=404, detail="Origin peer not found")
+        job = jobs.create("sync_peers", f"Syncing remote share '{row['name']}'", total=1, message=f"Contacting {peer['name']}...")
+        try:
+            identity: NodeIdentity = request.app.state.identity
+            res = await sync_peer_catalog_once(db, identity, peer)
+            jobs.finish(job.id, res, f"Synced {res.get('items', 0)} items from {peer['name']}")
+            return {**res, "job_id": job.id, "indexed": res.get("items", 0)}
+        except Exception as exc:
+            jobs.fail(job.id, str(exc))
+            raise
+    job = jobs.create("index", f"Indexing '{row['name']}'", total=1, message="Scanning folders...")
+    try:
+        res = index_local_share(db, row, progress_cb=jobs.progress_cb(job.id))
+        jobs.finish(job.id, res, f"Indexed {res.get('indexed', 0)} items")
+        return {**res, "job_id": job.id}
+    except Exception as exc:
+        jobs.fail(job.id, str(exc))
+        raise
 
 
 @router.put("/api/storage/shares/{share_id}/acls")

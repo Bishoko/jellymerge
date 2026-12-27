@@ -27,6 +27,7 @@ def _signer_node_id(db: Database, peer_id: str) -> str:
 async def check_peer_once(db: Database, node_row, timeout_s: float = 5.0) -> str:
     url = node_row["url"].rstrip("/") + "/api/health"
     now = int(time.time())
+    was_offline = node_row["status"] in ("offline", "degraded")
     try:
         async with httpx.AsyncClient(timeout=timeout_s, verify=True) as client:
             resp = await client.get(url)
@@ -35,6 +36,12 @@ async def check_peer_once(db: Database, node_row, timeout_s: float = 5.0) -> str
                 "UPDATE nodes SET status='online', last_seen=?, last_error=NULL, updated_at=? WHERE id=?",
                 (now, now, node_row["id"]),
             )
+            # Recover catalog availability immediately when a peer comes back online
+            if was_offline:
+                db.execute(
+                    "UPDATE catalog_items SET available=1 WHERE node_id=?",
+                    (node_row["id"],),
+                )
             return "online"
         db.execute(
             "UPDATE nodes SET status='degraded', last_error=?, updated_at=? WHERE id=?",
@@ -159,6 +166,9 @@ def apply_remote_catalog(db: Database, peer_id: str, payload: dict) -> dict:
         if stale_ids:
             db._con.executemany("UPDATE catalog_items SET available=0 WHERE id=?", stale_ids)
         db._con.commit()
+    # If the peer just responded with items, ensure it's marked online
+    if synced_shares > 0:
+        db.execute("UPDATE nodes SET status='online', last_seen=?, last_error=NULL WHERE id=?", (now, peer_id))
 
     return {"shares": synced_shares, "items": synced_items}
 

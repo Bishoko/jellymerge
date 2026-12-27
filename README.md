@@ -42,6 +42,18 @@ Open **`http://localhost:1816`**, complete the first-time admin setup wizard, th
 3. On your friend's node, paste your Hub URL + invite token under *Join Another Swarm*.
 4. Click **Sync .strm Files** or use the **Jellyfin Merge & Sync** tab.
 
+## MCP Server (AI Agent Integration)
+
+Jellymerge includes an optional stdio MCP server that connects strictly through the authenticated REST API (respecting RBAC, CSRF, and audit logging):
+
+```bash
+pip install -e ".[mcp]"
+JELLYMERGE_URL=http://localhost:1816 \
+JELLYMERGE_USERNAME=admin \
+JELLYMERGE_PASSWORD=your-password \
+python -m jellymerge.mcp_server
+```
+
 ## Development & Tests
 
 ```bash

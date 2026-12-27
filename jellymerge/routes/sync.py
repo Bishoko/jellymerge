@@ -27,19 +27,27 @@ def generate_strm(
 ) -> dict:
     settings: Settings = request.app.state.settings
     box: SecretBox = request.app.state.secret_box
+    jobs = request.app.state.jobs
     target = Path(payload.target_dir) if payload.target_dir else settings.strm_dir
-    res = materialize_strm_files(
-        db=db,
-        secret_box=box,
-        public_base_url=settings.public_url,
-        target_dir=target,
-        share_id=payload.share_id,
-        stream_mode=payload.stream_mode,
-        token_ttl_seconds=payload.token_ttl_seconds,
-    )
+    job = jobs.create("strm", "Generating .strm files", total=1, message="Preparing catalog...")
+    try:
+        res = materialize_strm_files(
+            db=db,
+            secret_box=box,
+            public_base_url=settings.public_url,
+            target_dir=target,
+            share_id=payload.share_id,
+            stream_mode=payload.stream_mode,
+            token_ttl_seconds=payload.token_ttl_seconds,
+            progress_cb=jobs.progress_cb(job.id),
+        )
+        jobs.finish(job.id, res, f"Wrote {res['written']} .strm files ({res.get('failed', 0)} failed)")
+    except Exception as exc:
+        jobs.fail(job.id, str(exc))
+        raise
     log_event(db, "user", sess["user_id"], "sync.strm", str(target),
               request.client.host if request.client else None, True, res)
-    return res
+    return {**res, "job_id": job.id}
 
 
 @router.post("/watch-state/export")

@@ -20,7 +20,7 @@ MEDIA_EXTS = {
 }
 
 
-def index_local_share(db: Database, share_row) -> dict:
+def index_local_share(db: Database, share_row, progress_cb=None) -> dict:
     """Walk a local share path (if present) and upsert media items into catalog_items."""
     import time
     import uuid
@@ -30,52 +30,60 @@ def index_local_share(db: Database, share_row) -> dict:
         return {"indexed": 0, "error": f"Share path not accessible: {local_path}"}
 
     now = int(time.time())
-    seen_rel = set()
-    indexed = 0
     vroot = share_row["virtual_root"].strip("/")
     base = os.path.realpath(local_path)
 
+    # First collect candidate files so progress bar shows exact X / total
+    candidates: list[tuple[str, str]] = []
     for root, dirs, files in os.walk(base, followlinks=False):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for fname in files:
             if fname.startswith("."):
                 continue
-            ext = os.path.splitext(fname)[1].lower()
-            if ext not in MEDIA_EXTS:
+            if os.path.splitext(fname)[1].lower() not in MEDIA_EXTS:
                 continue
             full = os.path.join(root, fname)
             if os.path.islink(full):
-                # Skip symlinks escaping the share root
-                real_full = os.path.realpath(full)
-                if os.path.commonpath([base, real_full]) != base:
+                if os.path.commonpath([base, os.path.realpath(full)]) != base:
                     continue
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            rel = os.path.relpath(full, base).replace(os.sep, "/")
-            vpath = f"{vroot}/{rel}" if vroot else rel
-            seen_rel.add(rel)
-            existing = db.fetchone(
-                "SELECT id FROM catalog_items WHERE share_id=? AND rel_path=?",
-                (share_row["id"], rel),
+            candidates.append((full, fname))
+
+    total = len(candidates)
+    if progress_cb:
+        progress_cb(0, max(1, total), f"Found {total} media files in {share_row['name']}")
+
+    seen_rel = set()
+    indexed = 0
+    for idx, (full, fname) in enumerate(candidates, 1):
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        rel = os.path.relpath(full, base).replace(os.sep, "/")
+        vpath = f"{vroot}/{rel}" if vroot else rel
+        seen_rel.add(rel)
+        existing = db.fetchone(
+            "SELECT id FROM catalog_items WHERE share_id=? AND rel_path=?",
+            (share_row["id"], rel),
+        )
+        if existing:
+            db.execute(
+                """UPDATE catalog_items
+                   SET virtual_path=?, size_bytes=?, mtime=?, available=1, last_indexed_at=?
+                   WHERE id=?""",
+                (vpath, st.st_size, int(st.st_mtime), now, existing["id"]),
             )
-            if existing:
-                db.execute(
-                    """UPDATE catalog_items
-                       SET virtual_path=?, size_bytes=?, mtime=?, available=1, last_indexed_at=?
-                       WHERE id=?""",
-                    (vpath, st.st_size, int(st.st_mtime), now, existing["id"]),
-                )
-            else:
-                db.execute(
-                    """INSERT INTO catalog_items
-                       (id, share_id, node_id, virtual_path, rel_path, media_type, size_bytes, mtime, available, last_indexed_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
-                    (str(uuid.uuid4()), share_row["id"], share_row["node_id"], vpath, rel,
-                     share_row["media_type"], st.st_size, int(st.st_mtime), now),
-                )
-            indexed += 1
+        else:
+            db.execute(
+                """INSERT INTO catalog_items
+                   (id, share_id, node_id, virtual_path, rel_path, media_type, size_bytes, mtime, available, last_indexed_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+                (str(uuid.uuid4()), share_row["id"], share_row["node_id"], vpath, rel,
+                 share_row["media_type"], st.st_size, int(st.st_mtime), now),
+            )
+        indexed += 1
+        if progress_cb and (idx % 25 == 0 or idx == total):
+            progress_cb(idx, max(1, total), f"Indexing {fname[:60]}")
 
     # Mark locally disappeared files unavailable (never hard-delete automatically)
     for row in db.fetchall("SELECT id, rel_path FROM catalog_items WHERE share_id=?", (share_row["id"],)):
@@ -112,6 +120,7 @@ def materialize_strm_files(
     stream_mode: str = "auto",
     token_ttl_seconds: int = 86400,
     viewer_node_id: str | None = None,
+    progress_cb=None,
 ) -> dict:
     """Write .strm files pointing to short-lived HMAC-signed stream URLs.
 
@@ -138,7 +147,10 @@ def materialize_strm_files(
 
     written = skipped_offline = failed = 0
     errors: list[str] = []
-    for it in items:
+    total_items = len(items)
+    if progress_cb:
+        progress_cb(0, max(1, total_items), f"Preparing {total_items} .strm files...")
+    for idx, it in enumerate(items, 1):
         if it["node_status"] == "offline":
             skipped_offline += 1
             continue
@@ -171,6 +183,8 @@ def materialize_strm_files(
             failed += 1
             if len(errors) < 5:
                 errors.append(f"{it['virtual_path'][:80]}: {exc}")
+        if progress_cb and (idx % 50 == 0 or idx == total_items):
+            progress_cb(idx, max(1, total_items), f"Writing .strm ({idx}/{total_items})")
 
     return {
         "written": written,

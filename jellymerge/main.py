@@ -16,9 +16,10 @@ from fastapi.staticfiles import StaticFiles
 from jellymerge import __version__
 from jellymerge.config import Settings
 from jellymerge.db import Database
-from jellymerge.routes import auth, jellyfin, peer, seerr, settings as settings_route, storage, swarm, sync
+from jellymerge.routes import auth, jellyfin, jobs, peer, seerr, settings as settings_route, storage, swarm, sync
 from jellymerge.security import NodeIdentity, NonceCache, SecretBox, SlidingWindowRateLimiter
 from jellymerge.services.health import health_loop
+from jellymerge.services.jobs import JobStore
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -80,6 +81,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
     app.state.secret_box = secret_box
     app.state.identity = identity
     app.state.nonce_cache = NonceCache()
+    app.state.jobs = JobStore()
     app.state.login_limiter = SlidingWindowRateLimiter(
         max_attempts=cfg.login_rate_limit_max,
         window_seconds=cfg.login_rate_limit_window,
@@ -122,6 +124,7 @@ def create_app(settings: Settings | None = None, enable_background_health: bool 
     app.include_router(seerr.router)
     app.include_router(sync.router)
     app.include_router(peer.router)
+    app.include_router(jobs.router)
     app.include_router(settings_route.router)
 
     if STATIC_DIR.is_dir():
